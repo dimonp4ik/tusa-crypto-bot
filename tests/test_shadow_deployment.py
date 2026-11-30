@@ -770,6 +770,7 @@ class ShadowDeploymentTests(unittest.TestCase):
 
                 def send(analysis):
                     self.assertEqual(analysis["_shadow_only"], paper)
+                    self.assertEqual(analysis.get("_paper_reason"), "range_reversion" if paper else None)
                     analysis["_signal_id"] = 81
                     return True
 
@@ -794,6 +795,17 @@ class ShadowDeploymentTests(unittest.TestCase):
                     open_positions.assert_not_called()
                 else:
                     open_positions.assert_called_once_with({"id": 81})
+
+    def test_range_reversion_telegram_message_explains_paper_entry(self):
+        analysis = {"decision": "LONG", "direction": "LONG", "symbol": "BTCUSDT",
+                    "current_price": 100., "_shadow_only": True, "_paper_reason": "range_reversion"}
+        with patch.object(notifier, "bracket_for_analysis", return_value=(101., 102., 99.)), \
+             patch.object(notifier, "_send_message", return_value=True) as send, \
+             patch("src.db.log_signal", return_value=81):
+            self.assertTrue(notifier.send_signal(analysis))
+        message = send.call_args.args[0]
+        self.assertIn("Расчётный вход", message)
+        self.assertIn("Стратегия «Возврат в диапазон» сейчас проверяется без реальных сделок.", message)
 
     def test_scan_drops_stale_closed_bar_instead_of_entering_late(self):
         self.assertEqual(main._MAX_VENUE_ENTRY_DELAY_SEC, 180)

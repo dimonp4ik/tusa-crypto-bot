@@ -4642,6 +4642,7 @@ def _publish_venue_candidates(
             # Apply after the normal market preflight so the same signals
             # still enter the signal ledger and consume the same scan quota.
             analysis["_shadow_only"] = True
+            analysis["_paper_reason"] = "range_reversion"
             log.info("Venue range reversion paper setup=%s symbol=%s", setup_id, analysis["symbol"])
         send_started = time.monotonic()
         sent = send_signal(analysis)
