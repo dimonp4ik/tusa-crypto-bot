@@ -54,6 +54,11 @@ DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "shadow").strip().lower()
 if DEPLOYMENT_MODE not in {"shadow", "live"}:
     DEPLOYMENT_MODE = "shadow"
 
+# Range reversion continues to publish and track paper outcomes by default.
+CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED = (
+    os.getenv("CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED", "0").strip() == "1"
+)
+
 REGIME_FILTER_MODE = os.getenv("REGIME_FILTER_MODE", "paper").strip().lower()
 if REGIME_FILTER_MODE not in {"off", "paper", "live"}:
     REGIME_FILTER_MODE = "paper"

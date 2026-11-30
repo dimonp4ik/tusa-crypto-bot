@@ -756,6 +756,45 @@ class ShadowDeploymentTests(unittest.TestCase):
         blocked.assert_called_once_with(7, "stale_at_publish")
         send.assert_not_called()
 
+    def test_range_reversion_remains_published_but_skips_live_orders(self):
+        for family, override, paper in (
+                ("range_reversion", False, True),
+                ("range_reversion", True, False),
+                ("breakout", False, False)):
+            with self.subTest(family=family, override=override):
+                candidate = {
+                    "symbol": "BTCUSDT", "direction": "LONG", "strategy_entry_bar_ts": 1800,
+                    "_shadow_only": False, "_profit_first_material_shadow": True,
+                    "_decision_context": {"family": family},
+                }
+
+                def send(analysis):
+                    self.assertEqual(analysis["_shadow_only"], paper)
+                    analysis["_signal_id"] = 81
+                    return True
+
+                with patch.object(main, "CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED", override), \
+                     patch.object(main.time, "time", return_value=1810), \
+                     patch.object(main, "get_recent_signals", return_value=[]), \
+                     patch("src.publication_book.publication_book",
+                           return_value=(False, None, 1810)) as book, \
+                     patch.object(main, "send_signal", side_effect=send), \
+                     patch.object(main, "mark_setup_sent") as sent, \
+                     patch.object(main, "_cache_signal"), \
+                     patch.object(main, "link_setup_to_signal") as link, \
+                     patch.object(main, "get_signal_by_id", return_value={"id": 81}), \
+                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions:
+                    count = main._publish_venue_candidates(
+                        [(candidate, 7)], instruments={"BTC": "BTC-X"})
+                self.assertEqual(count, 1)
+                book.assert_called_once()
+                sent.assert_called_once_with(7)
+                link.assert_called_once_with(7, 81)
+                if paper:
+                    open_positions.assert_not_called()
+                else:
+                    open_positions.assert_called_once_with({"id": 81})
+
     def test_scan_drops_stale_closed_bar_instead_of_entering_late(self):
         self.assertEqual(main._MAX_VENUE_ENTRY_DELAY_SEC, 180)
         fifteen = {"time": [900.0], "close": [100.0], "confirmed": [1]}

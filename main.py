@@ -35,6 +35,7 @@ from config import (
     POST_TP1_STRONG_TRAIL_ATR_MULT, POST_TP1_WEAK_TRAIL_ATR_MULT,
     POST_TP1_STRONG_CLOSE_PROGRESS, POST_TP1_STRONG_WICK_PROGRESS,
     POST_TP1_WEAK_CLOSE_PROGRESS, REGIME_FILTER_MODE, DEPLOYMENT_MODE,
+    CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED,
     AUTOTRADE_MAX_ACCOUNT_MARGIN_FRACTION,
     AUTOTRADE_ACCOUNT_WRITER_COUNT,
     AUTOTRADE_MAX_ACCOUNT_POSITIONS,
@@ -153,7 +154,10 @@ _MODERATOR_ALLOWED_PREFIX = (
 
 def _execution_state_text() -> str:
     if DEPLOYMENT_MODE == "live" and AUTOTRADE_ENABLED:
-        return "LIVE: реальные ордера доступны подключённым пользователям"
+        mode = "LIVE: реальные ордера доступны подключённым пользователям"
+        if not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
+            mode += " · Возврат в диапазон: PAPER"
+        return mode
     return "PAPER: биржевые ордера выключены"
 
 
@@ -4601,7 +4605,8 @@ def _publish_venue_candidates(
             if reject_audit is not None:
                 reject_audit["stale_at_publish"] = reject_audit.get("stale_at_publish", 0) + 1
             continue
-        if instruments is not None and entry_bar and not analysis.get('_shadow_only', True):
+        live_candidate = not analysis.get("_shadow_only", True)
+        if instruments is not None and entry_bar and live_candidate:
             from src.publication_book import publication_book
             inst_id = instruments.get(_base_of_symbol(analysis['symbol']))
             wide = False
@@ -4631,9 +4636,16 @@ def _publish_venue_candidates(
                 if reject_audit is not None:
                     reject_audit[reason] = reject_audit.get(reason, 0) + 1
                 continue
+        if (live_candidate and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED
+                and analysis.get("_profit_first_material_shadow")
+                and (analysis.get("_decision_context") or {}).get("family") == "range_reversion"):
+            # Apply after the normal market preflight so the same signals
+            # still enter the signal ledger and consume the same scan quota.
+            analysis["_shadow_only"] = True
+            log.info("Venue range reversion paper setup=%s symbol=%s", setup_id, analysis["symbol"])
         send_started = time.monotonic()
         sent = send_signal(analysis)
-        if entry_bar and not analysis.get('_shadow_only', True):
+        if entry_bar and live_candidate:
             log.info("venue publication dispatch timing setup=%s signal=%s send_ms=%s sent=%s", setup_id,
                      analysis.get('_signal_id'), round((time.monotonic() - send_started) * 1000), sent)
         if not sent:
