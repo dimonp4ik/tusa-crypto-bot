@@ -807,6 +807,27 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIn("Расчётный вход", message)
         self.assertIn("Стратегия «Возврат в диапазон» сейчас проверяется без реальных сделок.", message)
 
+    def test_pullback_direction_audit_does_not_veto_live_entry(self):
+        for regime, trend, skip in (("bear", -1.01, True), ("bear", -.9, False),
+                                    ("bull_pullback", -2., False)):
+            with self.subTest(regime=regime, trend=trend):
+                candidate = {
+                    "symbol": "HYPEUSDT", "direction": "LONG", "_shadow_only": False,
+                    "_profit_first_material_shadow": True, "_signal_id": 81,
+                    "_decision_context": {"family": "trend_pullback", "btc_regime": regime,
+                                          "btc_fast_slow_atr": trend},
+                }
+                with patch.object(main, "get_recent_signals", return_value=[]), \
+                     patch.object(main, "send_signal", return_value=True), \
+                     patch.object(main, "mark_setup_sent"), patch.object(main, "_cache_signal"), \
+                     patch.object(main, "link_setup_to_signal"), \
+                     patch.object(main, "get_signal_by_id", return_value={"id": 81}), \
+                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions, \
+                     self.assertLogs(main.log, level="INFO") as logs:
+                    self.assertEqual(main._publish_venue_candidates([(candidate, 7)]), 1)
+                open_positions.assert_called_once_with({"id": 81})
+                self.assertIn(f"would_skip={skip}", logs.output[-1])
+
     def test_scan_drops_stale_closed_bar_instead_of_entering_late(self):
         self.assertEqual(main._MAX_VENUE_ENTRY_DELAY_SEC, 180)
         fifteen = {"time": [900.0], "close": [100.0], "confirmed": [1]}

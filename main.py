@@ -4665,6 +4665,17 @@ def _publish_venue_candidates(
                     log.error("Live signal %s disappeared before autotrade", signal_id)
                 else:
                     autotrader.open_positions_for_signal(signal)
+                    context = analysis.get("_decision_context") or {}
+                    trend = context.get("btc_fast_slow_atr")
+                    if (analysis.get("_profit_first_material_shadow")
+                            and context.get("family") == "trend_pullback"
+                            and direction == "LONG"
+                            and isinstance(trend, (int, float)) and math.isfinite(trend)):
+                        regime = context.get("btc_regime")
+                        log.info("crypto pullback direction audit signal=%s symbol=%s "
+                                 "regime=%s btc_fast_slow_atr=%.4f would_skip=%s",
+                                 signal_id, analysis["symbol"], regime, trend,
+                                 regime == "bear" and trend <= -1.)
         published += 1
         recent_hour_count += 1
         direction_counts[direction] = direction_counts.get(direction, 0) + 1
