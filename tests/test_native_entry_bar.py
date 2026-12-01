@@ -59,17 +59,25 @@ def test_empty_entry_bar_does_not_request_refinement():
     ) is frame
 
 
-def monitor_state(events, *, status='OPEN', now=2750., next_bar=False):
+def monitor_state(events, *, status='OPEN', now=2750., next_bar=False, pending_tail=False):
     row = signal(reason='Frozen X-Perp module: test',opened_at=1830.5, strategy_entry_bar_ts=1800.,
                  strategy_bar_seconds=900,status=status, runner_activation_bar_ts=1800.)
     coarse = strategy_candle(events)
+    if now < 2700.:
+        coarse['confirmed'][0] = 0
     if next_bar:
         next_values = dict(time=2700,open=100,high=100,low=100,close=100,volume_contracts=1,confirmed=0)
         for key,values in coarse.items():
             values.append(next_values[key])
+    def minutes(symbol, start, end):
+        answer = exchange_rows(start, end, 60, events)
+        if pending_tail and end == int(now//60)*60:
+            answer[-1][8] = '0'
+        return answer
+
     with (patch.object(main, 'get_open_signals', return_value=[row]),
           patch.object(main, 'get_klines_xperp', return_value=coarse),
-          patch('src.binance_client.get_xperp_entry_minutes', side_effect=lambda sm,s,e:exchange_rows(s,e,60,events)),
+          patch('src.binance_client.get_xperp_entry_minutes', side_effect=minutes),
           patch('src.binance_client.get_xperp_entry_seconds') as seconds,
           patch.object(main, 'time', SimpleNamespace(time=lambda:now)),
           patch.object(main, 'send_signal_update'),
@@ -78,6 +86,13 @@ def monitor_state(events, *, status='OPEN', now=2750., next_bar=False):
         main._check_open_signals()
     seconds.assert_not_called()
     return update,mirror
+
+
+def test_monitor_reports_confirmed_tp1_while_newest_minute_is_unconfirmed():
+    events = {1800:(100,100,100,100,1),1860:(100,101.2,100,101.1,2),
+              1920:(101.1,101.1,98.,98.,1)}
+    update,mirror = monitor_state(events, now=1980.01, pending_tail=True)
+    assert update.call_args.args[1] == mirror.call_args.args[1] == 'TP1_PARTIAL'
 
 
 def test_minute_tp1_does_not_advance_the_fifteen_minute_breakeven_clock():
