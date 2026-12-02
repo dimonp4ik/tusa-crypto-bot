@@ -6,7 +6,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from src import db
-from src.result_summary import format_results_message
+from src.result_summary import format_filter_result, format_results_message
 
 
 def _insert(path: str, status: str, realized_r: float, opened_at: float,
@@ -66,3 +66,39 @@ def test_result_message_names_denominators_and_excludes_open_trades():
     assert "Открытые сделки не входят" in text
     assert "3% маржи на сделку" in text
     assert "макс. просадка 0.30%" in text
+
+
+def test_family_results_count_each_linked_signal_once_and_require_measured_r(tmp_path, monkeypatch):
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    db.init_db()
+    now = time.time()
+    for status, rr, stamp in [
+        ("TP2_HIT", 2.0, now - 240),
+        ("TP2_HIT", None, now - 180),
+        ("SL_HIT", -1.0, now - 120),
+        ("OPEN", None, now - 100),
+        ("SL_HIT", -1.0, now + 60),
+    ]:
+        _insert(path, status, rr, stamp)
+    with sqlite3.connect(path) as connection:
+        for signal_id, family in [
+            (1, "breakout"), (1, "breakout"), (2, "trend_pullback"),
+            (3, "breakout"), (3, "range_reversion"), (4, "range_reversion"),
+            (5, "range_reversion"),
+        ]:
+            context = db.context_json({"family": family})
+            connection.execute(
+                "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+                "VALUES (?, 'TESTUSDT', 'LONG', 'venue_shadow_profit_first_2r', ?, ?)",
+                (now - 100, signal_id, context),
+            )
+    results = db.get_profit_first_family_results(now - 86400, now=now)
+    assert len(results["breakout"]) == 1
+    assert results["breakout"][0][1] > 0
+    assert results["trend_pullback"] == [("TP2_HIT", None)]
+    assert results["unknown"][0][0] == "SL_HIT"
+    assert results["range_reversion"] == []
+    assert "без оценки 1" in format_filter_result("Откат", "LIVE", results["trend_pullback"])
+    assert "стопы 1" in format_filter_result("?", "—", results["unknown"])

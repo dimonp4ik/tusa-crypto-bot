@@ -1343,6 +1343,49 @@ def _row_net_r(row):
         return None
 
 
+def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
+    """One result per signal with family attribution from its decision snapshot."""
+    placeholders = ",".join("?" for _ in FINAL_STATUSES)
+    with _conn(timeout=2.0) as c:
+        rows = c.execute(
+            f"""
+            SELECT s.id, s.status, s.realized_r, s.entry_price, s.sl, s.direction,
+                   q.decision_context_json
+            FROM signals s
+            JOIN setup_log q ON q.signal_id = s.id
+            WHERE s.opened_at >= ? AND s.closed_at <= ?
+              AND s.status IN ({placeholders})
+              AND q.source = 'venue_shadow_profit_first_2r'
+            ORDER BY s.id
+            """, (max(since_ts, LIVE_HIST_EPOCH_TS or 0.0), now, *FINAL_STATUSES),
+        ).fetchall()
+    families = {key: [] for key in ("breakout", "trend_pullback", "range_reversion", "unknown")}
+    by_id = {}
+    for row in rows:
+        _, labels = by_id.setdefault(row["id"], (row, set()))
+        try:
+            family = json.loads(row["decision_context_json"])["decision_evidence"]["family"]
+            if isinstance(family, str) and family in families:
+                labels.add(family)
+        except (KeyError, TypeError, ValueError):
+            continue
+    for signal, labels in by_id.values():
+        key = next(iter(labels)) if len(labels) == 1 else "unknown"
+        outcome = None
+        try:
+            entry, stop, realized = (float(signal[field]) for field in ("entry_price", "sl", "realized_r"))
+            correct_side = ((signal["direction"] == "LONG" and stop < entry)
+                            or (signal["direction"] == "SHORT" and stop > entry))
+            if correct_side and min(entry, stop) > 0 and math.isfinite(realized):
+                net = _row_net_r(dict(signal, size_mult=1.0))
+                if net is not None and math.isfinite(net):
+                    outcome = net
+        except (TypeError, ValueError):
+            pass
+        families[key].append((signal["status"], outcome))
+    return families
+
+
 def get_stats(days: int = 7, since_ts: float = None,
               margin_pct: float = 3.0, leverage: float = 10.0) -> dict:
     """Aggregate stats with R-value, direction breakdown and recent streak.

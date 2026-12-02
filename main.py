@@ -74,7 +74,7 @@ from src.backtest_integrity import simulate_exit
 from src.tp1_volume_bank import candidate_r as tp1_volume_candidate_r
 from src.tp1_volume_bank import next_open_observation as tp1_volume_observation
 from src.tp1_volume_bank import VOLUME_LOOKBACK as TP1_VOLUME_LOOKBACK
-from src.result_summary import format_results_message
+from src.result_summary import format_filter_result, format_results_message
 from src.db import (
     init_db, get_open_signals, update_signal_status, get_stats, set_sl_xperp_only,
     record_tp1_volume_observation,
@@ -159,6 +159,27 @@ def _execution_state_text() -> str:
             mode += " · Возврат в диапазон: PAPER"
         return mode
     return "PAPER: биржевые ордера выключены"
+
+
+def _crypto_filter_results() -> str:
+    from src.db import get_profit_first_family_results
+
+    try:
+        now = time.time()
+        groups = get_profit_first_family_results(now - 30 * 86400, now=now)
+    except Exception:
+        log.exception("Crypto filter results unavailable")
+        return "Статистика по фильтрам временно недоступна."
+    live = DEPLOYMENT_MODE == "live" and AUTOTRADE_ENABLED
+    labels = {"breakout": "Пробой", "trend_pullback": "Откат по тренду",
+              "range_reversion": "Возврат в диапазон"}
+    lines = ["Фильтры за 30 дней · текущий режим и модель после затрат"]
+    for family, label in labels.items():
+        enabled = live and (family != "range_reversion" or CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED)
+        lines.append(format_filter_result(label, "LIVE" if enabled else "PAPER", groups[family]))
+    if groups["unknown"]:
+        lines.append(format_filter_result("Фильтр не определён", "—", groups["unknown"]))
+    return "\n".join(lines)
 
 
 def _moderator_may(data: str) -> bool:
@@ -895,6 +916,7 @@ def status():
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. "
             f"{tp1_status}{wick_status}{pause_status}"
+            f"{_crypto_filter_results().replace(chr(10), ' | ')}. "
             f"{_crypto_scan_status_text().replace(chr(10), ' | ')}"), 200
 
 
@@ -2310,7 +2332,7 @@ def _paper_results_text(user_id: int) -> str:
     text = format_results_message(
         today, week, month, _riga_tz(), margin_pct, AUTOTRADE_LEVERAGE,
         configured=configured)
-    return text
+    return text + "\n\n" + _crypto_filter_results()
 
 
 def _send_paper_results(chat_id: int, user_id: int) -> None:
@@ -3347,7 +3369,7 @@ def webhook():
                "Нейросеть не принимает торговых решений.\n"
                f"{_execution_state_text()}.\n"
                f"{autotrader._shared_capacity.status_text()}\n\n"
-               + _crypto_scan_status_text())
+               + _crypto_filter_results() + "\n\n" + _crypto_scan_status_text())
 
     elif text == "🤖 автотрейдинг":
         if DEPLOYMENT_MODE == "shadow":
