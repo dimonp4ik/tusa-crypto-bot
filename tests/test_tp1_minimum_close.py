@@ -86,8 +86,11 @@ def test_one_flat_tp1_response_does_not_retire_the_position_or_cancel_its_stop()
     close.assert_not_called();cancel.assert_not_called()
 
 
-@pytest.mark.parametrize('actual_size,expected',[(5,2),(3,1),(1,1)])
-def test_real_entry_uses_actual_fill_for_minimum_tp1_order(actual_size,expected):
+@pytest.mark.parametrize('size_reads,actual_size,expected',[
+    ([(True,5)],5,2), ([(True,3)],3,1), ([(True,1)],1,1),
+    ([(True,0),(True,3)],3,1), ([(False,None),(True,0)],None,None),
+])
+def test_real_entry_uses_actual_fill_for_minimum_tp1_order(size_reads,actual_size,expected):
     spec=dict(ctVal=1,lotSz=1,minSz=1,tickSz=.1)
     sig=dict(id=11,symbol='BTCUSDT',direction='LONG',entry_price=7.8,sl=7,tp1=8.5,tp2=10)
     messages=[]
@@ -104,10 +107,29 @@ def test_real_entry_uses_actual_fill_for_minimum_tp1_order(actual_size,expected)
             ('get_order_book',dict(ts=time.time()*1000,bids=[['7.799','100']],asks=[['7.8','100']])),
             ('place_market_entry',(True,'entry-1')),('get_position_avg_px',7.8),('place_protection_oco',(True,'stop-1'))]:
             stack.enter_context(patch.object(at.okx,name,return_value=value))
-        stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=[(True,0),(True,actual_size)]))
+        protection = at.okx.place_protection_oco
+        activate = at.at_activate_entry_intent
+        reads = iter([(True,0), *size_reads])
+        read_count = 0
+
+        def position_size(*args):
+            nonlocal read_count
+            read_count += 1
+            if read_count == 3:
+                protection.assert_called_once()
+            return next(reads)
+
+        stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=position_size))
         order=stack.enter_context(patch.object(at.okx,'place_tp1_partial',return_value=(True,'tp1-1')))
         at._open_for_user(dict(user_id=7,size_mode='percent',size_value=3,tp1_close_pct=50,tp1_minimum_close=1),
             sig,'BTC-USDT-SWAP','BTC')
-    assert order.call_args.args[-1]==expected
+    assert activate.call_args.kwargs['entry_filled_sz'] == actual_size
+    assert read_count == 1 + len(size_reads)
     assert messages
+    if expected is None:
+        order.assert_not_called()
+        assert 'Частичный TP1 пропущен' in messages[-1]
+        assert 'Объём заявки' in messages[-1]
+        return
+    assert order.call_args.args[-1]==expected
     if actual_size==1:assert 'Остатка к TP2 не будет' in messages[-1]

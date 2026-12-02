@@ -774,9 +774,9 @@ def _open_for_account_locked(
     # silently becomes "close all of it" and the runner the strategy is built
     # around never exists. Nothing reverses or over-closes — it just quietly
     # stops being the trade that was measured.
-    # Falls back to sz when the read fails, which is the old behaviour.
     _sz_ok, _filled_sz = okx.get_position_size(creds, inst_id)
-    _pos_sz = _filled_sz if (_sz_ok and _filled_sz and _filled_sz > 0) else sz
+    confirmed_size = _filled_sz if _sz_ok and _filled_sz and _filled_sz > 0 else None
+    _pos_sz = confirmed_size if confirmed_size is not None else sz
     if _pos_sz != sz:
         log.warning(f"autotrade partial fill {uid} {inst_id}: asked {sz}, got {_pos_sz}")
     _fill_px = _avg_px or px
@@ -857,7 +857,16 @@ def _open_for_account_locked(
     except (TypeError, ValueError):
         close_pct = 0.0
     tp1_line = "TP1 и трейлинг ведёт бот автоматически."
-    if close_pct > 0:
+    if close_pct > 0 and confirmed_size is None:
+        # A fill can appear after the first position read. Recheck once after
+        # protecting the whole position, then size TP1 only from a known fill.
+        size_ok, observed_size = okx.get_position_size(creds, inst_id)
+        if size_ok and observed_size and observed_size > 0:
+            confirmed_size = _pos_sz = observed_size
+        else:
+            tp1_line = ("⚠️ OKX ещё не подтвердил объём позиции. Частичный TP1 пропущен. "
+                        "Стоп и TP2 защищают весь объём.")
+    if close_pct > 0 and confirmed_size is not None:
         from src.tp1_plan import plan_tp1_close
         partial = plan_tp1_close(_pos_sz, close_pct, spec or {},
             ensure_minimum=bool(u.get('tp1_minimum_close')))
@@ -923,7 +932,7 @@ def _open_for_account_locked(
         activated = at_activate_entry_intent(
             intent_id, _pos_sz, _fill_px, margin, algo_id, sl_px,
             tp1_algo_id=tp1_algo_id, tp1_sz=tp1_sz,
-            entry_filled_sz=_filled_sz if _sz_ok and _filled_sz and _filled_sz > 0 else None)
+            entry_filled_sz=confirmed_size)
         if not activated:
             raise RuntimeError("entry intent is missing or no longer pending")
     except Exception as _db_err:
@@ -981,9 +990,13 @@ def _open_for_account_locked(
                 else f"Вход: ~{okx.fmt_px_display(px, tick)} _(биржа не отдала цену заливки)_")
     _trim = (f" _(размер x{_size_mult:g} по калибровке)_"
              if _size_mult != 1.0 else "")
+    if confirmed_size is None:
+        volume_line = f"Объём заявки: {okx._fmt_sz(sz)} контр. ({lev}x)"
+    else:
+        volume_line = (f"Объём: {okx._fmt_sz(_pos_sz)} контр. (${_real_notional:.2f} позиция, "
+                       f"${_real_margin:.2f} маржа, {lev}x)")
     _dm(uid, (f"🤖 *Сделка открыта: {disp} {sig['direction']}*\n"
-              f"Объём: {okx._fmt_sz(_pos_sz)} контр. (${_real_notional:.2f} позиция, "
-              f"${_real_margin:.2f} маржа, {lev}x){_trim}\n"
+              f"{volume_line}{_trim}\n"
               f"{_px_line}\n"
               f"SL: {okx.fmt_px_display(sl_px, tick)}\n"
               f"TP2: {okx.fmt_px_display(tp_px, tick)}\n"
