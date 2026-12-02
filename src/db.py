@@ -1343,6 +1343,14 @@ def _row_net_r(row):
         return None
 
 
+def _profit_first_family(context: str | None) -> str | None:
+    try:
+        family = json.loads(context)["decision_evidence"]["family"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return family if family in ("breakout", "trend_pullback", "range_reversion") else None
+
+
 def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
     """One result per signal with family attribution from its decision snapshot."""
     placeholders = ",".join("?" for _ in FINAL_STATUSES)
@@ -1363,12 +1371,9 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
     by_id = {}
     for row in rows:
         _, labels = by_id.setdefault(row["id"], (row, set()))
-        try:
-            family = json.loads(row["decision_context_json"])["decision_evidence"]["family"]
-            if isinstance(family, str) and family in families:
-                labels.add(family)
-        except (KeyError, TypeError, ValueError):
-            continue
+        family = _profit_first_family(row["decision_context_json"])
+        if family is not None:
+            labels.add(family)
     for signal, labels in by_id.values():
         key = next(iter(labels)) if len(labels) == 1 else "unknown"
         outcome = None
@@ -2733,14 +2738,26 @@ def at_get(user_id: int) -> dict | None:
 
 
 def at_entry_order_identities(user_id: int) -> dict:
-    """Return this user's submitted client IDs for exchange PnL reconciliation."""
+    """Return submitted client IDs and verified local family labels for this user."""
     with _conn() as c:
         rows = c.execute("""
-            SELECT client_order_id, inst_id, direction FROM autotrade_positions
-            WHERE user_id = ? AND client_order_id IS NOT NULL AND client_order_id != ''
-              AND entry_submit_started_at IS NOT NULL
+            SELECT p.client_order_id, p.inst_id, p.direction, q.decision_context_json
+            FROM autotrade_positions p
+            LEFT JOIN setup_log q ON q.signal_id = p.signal_id
+                                 AND q.source = 'venue_shadow_profit_first_2r'
+                                 AND q.direction = p.direction
+            WHERE p.user_id = ? AND p.client_order_id IS NOT NULL AND p.client_order_id != ''
+              AND p.entry_submit_started_at > 0
         """, (user_id,)).fetchall()
-    return {row["client_order_id"]: (row["inst_id"], row["direction"]) for row in rows}
+    orders = {}
+    for row in rows:
+        key = row["client_order_id"]
+        _, _, families = orders.setdefault(key, (row["inst_id"], row["direction"], set()))
+        family = _profit_first_family(row["decision_context_json"])
+        if family is not None:
+            families.add(family)
+    return {key: (inst, direction, next(iter(families)) if len(families) == 1 else None)
+            for key, (inst, direction, families) in orders.items()}
 
 
 def at_all_allowed() -> list:

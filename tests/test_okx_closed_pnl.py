@@ -1,11 +1,13 @@
 from decimal import Decimal
 import os
+import sqlite3
 from unittest.mock import patch
 
 os.environ["BOT_STARTUP_ENABLED"] = "0"
 
 import main
 from src import okx_closed_pnl as pnl
+from src import db
 
 
 NOW = 1_795_312_000_000
@@ -58,6 +60,47 @@ def test_mixed_entry_identity_preserves_account_only():
                            {"local": (INSTRUMENT, "LONG")}, now_ms=NOW)
     assert report["account"] == {"USDC": Decimal("0.90")}
     assert not report["matched"] and not report["bot"]
+
+
+def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
+    known = position(0, pnl_value="-1.25")
+    legacy = position(1, pnl_value="0.80")
+    peer = position(2, pnl_value="10")
+    rows = [known, legacy, peer]
+    fills = lifecycle(known, "known", 300) + lifecycle(legacy, "legacy", 200) + lifecycle(peer, "peer", 100)
+    identities = {"known": (INSTRUMENT, "LONG", "trend_pullback"),
+                  "legacy": (INSTRUMENT, "LONG", None)}
+    report = pnl.reconcile(lambda path, _: (True, rows if path == pnl._HISTORY else fills),
+                           identities, now_ms=NOW)
+    assert report["account"] == {"USDC": Decimal("9.55")}
+    assert report["bot"] == {"USDC": Decimal("-0.45")}
+    assert report["by_filter"]["trend_pullback"]["net"] == {"USDC": Decimal("-1.25")}
+    assert report["by_filter"][None]["count"] == 1
+    result = pnl.format_closed_pnl(report)
+    assert "Откат по тренду · -1.2500 USDC · позиций 1" in result
+    assert "Фильтр не определён · +0.8000 USDC · позиций 1" in result
+
+
+def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tmp_path, monkeypatch):
+    path = str(tmp_path / "pnl.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    with sqlite3.connect(path) as connection:
+        connection.executemany(
+            "INSERT INTO autotrade_positions (signal_id, user_id, inst_id, direction, sz, opened_at, "
+            "client_order_id, entry_submit_started_at) VALUES (?, ?, ?, 'LONG', 1, 100, ?, ?)",
+            [(1, 20, INSTRUMENT, "local", 101), (2, 20, INSTRUMENT, "conflict", 101),
+             (1, 21, INSTRUMENT, "peer", 101), (1, 20, INSTRUMENT, "unsent", 0)],
+        )
+        for signal_id, family in [(1, "breakout"), (2, "range_reversion"), (2, "breakout")]:
+            connection.execute(
+                "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+                "VALUES (100, 'LINKUSDT', 'LONG', 'venue_shadow_profit_first_2r', ?, ?)",
+                (signal_id, db.context_json({"family": family})),
+            )
+    assert db.at_entry_order_identities(20) == {
+        "local": (INSTRUMENT, "LONG", "breakout"), "conflict": (INSTRUMENT, "LONG", None),
+    }
 
 
 def test_pagination_reads_older_rows_and_rejects_a_nonadvancing_cursor():
