@@ -4865,7 +4865,7 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
     portfolio_rejects = {
         "already_open": 0, "symbol_blocked": 0, "missing_history": 0,
         "missing_entry_snapshot": 0,
-        "stale_bar": 0, "duplicate_bar": 0, "cooldown": 0,
+        "stale_bar": 0, "duplicate_bar": 0, "cooldown": 0, "btc_bar_mismatch": 0,
         "strategy_error": 0,
     }
     for symbol in symbols:
@@ -4885,9 +4885,9 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
             # middle of that bar must not turn an old close into a late market
             # entry. One scheduler interval plus feed-settlement tolerance is
             # the maximum admissible delay.
-            if time.time() - entry_time > _MAX_VENUE_ENTRY_DELAY_SEC:
+            if not 0 <= time.time() - entry_time < _MAX_VENUE_ENTRY_DELAY_SEC:
                 portfolio_rejects["stale_bar"] += 1
-                log.info("Venue setup skipped for %s: closed bar is stale", symbol)
+                log.info("Venue setup skipped for %s: closed bar outside entry window", symbol)
                 continue
             market = market_prices.get(symbol)
             reference = entry_references.get(symbol)
@@ -4896,6 +4896,13 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                 log.info(
                     "Venue setup skipped for %s: forming entry snapshot unavailable",
                     symbol)
+                continue
+            # The normal retry can receive market responses from different
+            # caches. The router and audit require the same closed 15m bar.
+            if candles["time"][-1] != btc["time"][-1]:
+                portfolio_rejects["btc_bar_mismatch"] += 1
+                log.info("Venue setup skipped for %s: signal bar=%s, BTC bar=%s",
+                         symbol, candles["time"][-1], btc["time"][-1])
                 continue
             route_audit = {}
             rows = profit_first_material_shadow_setups(

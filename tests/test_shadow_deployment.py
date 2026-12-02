@@ -860,6 +860,39 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIsNone(result)
         oi.assert_not_called()
 
+    def test_normal_scan_matches_candidate_bar_to_btc_before_routing(self):
+        now = datetime(2026, 12, 2, 12, 1, tzinfo=timezone.utc)
+        bucket = int(now.timestamp()) // 900 * 900
+
+        def candles(at):
+            return {"time": [at - 900, at], "open": [100., 101.],
+                    "close": [100., 101.], "confirmed": [1, 0]}
+
+        for btc_delay in (-900, 0, 900):
+            with self.subTest(btc_delay=btc_delay), \
+                 patch.object(main, "datetime", wraps=datetime) as dt, \
+                 patch.object(main.time, "time", return_value=now.timestamp()), \
+                 patch.object(main, "REGIME_FILTER_MODE", "paper"), \
+                 patch.object(main, "TRADING_HOURS_START", 0), \
+                 patch.object(main, "TRADING_HOURS_END", 24), \
+                 patch.object(main, "_venue_daily_loss_pause", return_value=False), \
+                 patch.object(main, "get_xperp_instruments", return_value={"BTC": "B", "ETH": "E"}), \
+                 patch.object(main, "_venue_scan_universe", return_value=["ETHUSDT", "BTCUSDT"]), \
+                 patch.object(main, "get_klines_xperp", side_effect=lambda symbol, **kw: candles(
+                     bucket + (btc_delay if symbol == "BTCUSDT" else 0))), \
+                 patch.object(main, "get_open_signals", return_value=[]), \
+                 patch.object(main, "get_active_symbol_blocks", return_value=[]), \
+                 patch.object(main, "profit_first_material_shadow_setups", return_value=[]) as router, \
+                 patch.object(main, "prequalified_2r_shadow_setups", return_value=[]), \
+                 patch.object(main, "_persist_crypto_scan_audit") as persist, \
+                 patch.object(main, "_publish_venue_candidates", return_value=0):
+                dt.now.return_value = now
+                main._run_venue_strategy_scan()
+            symbols = [call.kwargs["symbol"] for call in router.call_args_list]
+            self.assertEqual(symbols, ["ETHUSDT", "BTCUSDT"] if btc_delay == 0 else [])
+            rejects = persist.call_args.args[0]["portfolio_rejects"]
+            self.assertEqual(rejects["btc_bar_mismatch"], int(btc_delay != 0))
+
     def test_blocked_symbols_are_skipped(self):
         """The admin block list has to reach the scan, or it is a placebo."""
         import inspect
