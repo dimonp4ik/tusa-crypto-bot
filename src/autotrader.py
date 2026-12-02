@@ -1093,7 +1093,8 @@ def update_trailing(sig: dict, stop_px: float) -> None:
 
 def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> None:
     tick = (okx.get_xperp_spec(pos["inst_id"]) or {}).get("tickSz", 0)
-    target = okx.round_to_tick(float(pos.get("entry_px") or sig["entry_price"]), tick)
+    entry = pos.get("entry_order_avg_px") or pos.get("entry_px") or sig["entry_price"]
+    target = okx.round_to_tick(float(entry), tick)
     old = float(pos.get("sl_px") or 0)
     if old and (old >= target if pos["direction"] == "LONG" else old <= target):
         return

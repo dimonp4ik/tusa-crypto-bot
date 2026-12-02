@@ -562,6 +562,7 @@ def init_db():
         _ensure_column(c, "autotrade_positions", "tp1_sz", "REAL")
         _ensure_column(c, "autotrade_positions", "entry_filled_sz", "REAL")
         _ensure_column(c, "autotrade_positions", "entry_last_fill_ms", "INTEGER")
+        _ensure_column(c, "autotrade_positions", "entry_order_avg_px", "REAL")
         _ensure_column(c, "autotrade_positions", "entry_fill_checked_at", "REAL")
         _ensure_column(c, "autotrade_positions", "exit_receipt_json", "TEXT")
         _ensure_column(c, "autotrade_positions", "exit_receipt_checked_at", "REAL")
@@ -2915,19 +2916,21 @@ def at_mark_entry_submitting(
 
 
 def at_entry_fill_checks(now: float) -> list:
-    """Return a bounded set of protected positions with no order fill timestamp."""
+    """Return protected positions still missing their verified entry receipt."""
     with _conn() as c:
         rows = c.execute("""
             SELECT p.id, p.user_id, p.signal_id, p.inst_id, p.direction, p.client_order_id,
-                   p.entry_submit_started_at, s.opened_at AS published_at,
+                   p.entry_submit_started_at, p.entry_last_fill_ms, s.opened_at AS published_at,
                    s.tp1_hit_at, s.closed_at AS signal_closed_at
             FROM autotrade_positions p
             JOIN signals s ON s.id = p.signal_id
             JOIN autotrade_users u ON u.user_id = p.user_id AND u.allowed = 1
-            WHERE p.status IN ('OPEN', 'CLOSED') AND p.entry_last_fill_ms IS NULL
+            WHERE p.status IN ('OPEN', 'CLOSED')
+              AND (p.entry_last_fill_ms IS NULL OR p.entry_order_avg_px IS NULL)
               AND p.entry_submit_started_at >= ? AND p.client_order_id != ''
               AND p.sl_algo_id != '' AND (p.entry_fill_checked_at IS NULL OR p.entry_fill_checked_at <= ?)
-            ORDER BY p.entry_fill_checked_at ASC, p.entry_submit_started_at DESC LIMIT 4
+            ORDER BY p.entry_last_fill_ms IS NOT NULL, p.entry_fill_checked_at ASC,
+                     p.entry_submit_started_at DESC LIMIT 4
         """, (now - 3*86400, now - 120)).fetchall()
         return [dict(row) for row in rows]
 
@@ -2998,12 +3001,22 @@ def at_exit_receipts_for_user(user_id: int, since_ts: float) -> list:
         """, (user_id, since_ts)).fetchall()]
 
 
-def at_record_entry_fill_check(pos_id: int, client_order_id: str, now: float, fill_ms: int | None) -> bool:
+def at_record_entry_fill_check(
+    pos_id: int, client_order_id: str, now: float, fill_ms: int | None,
+    *, average_px: float | None = None,
+) -> bool:
+    if average_px is not None and (fill_ms is None or not math.isfinite(average_px) or average_px <= 0):
+        raise ValueError("invalid verified order average")
     with _conn() as c:
         return c.execute("""
-            UPDATE autotrade_positions SET entry_last_fill_ms = ?, entry_fill_checked_at = ?
-            WHERE id = ? AND client_order_id = ? AND entry_last_fill_ms IS NULL
-        """, (fill_ms, now, pos_id, client_order_id)).rowcount == 1
+            UPDATE autotrade_positions
+            SET entry_last_fill_ms = COALESCE(entry_last_fill_ms, ?),
+                entry_order_avg_px = COALESCE(entry_order_avg_px, ?),
+                entry_fill_checked_at = ?
+            WHERE id = ? AND client_order_id = ? AND status IN ('OPEN', 'CLOSED')
+              AND (entry_last_fill_ms IS NULL OR entry_order_avg_px IS NULL)
+              AND (? IS NULL OR entry_last_fill_ms IS NULL OR entry_last_fill_ms = ?)
+        """, (fill_ms, average_px, now, pos_id, client_order_id, fill_ms, fill_ms)).rowcount == 1
 
 
 def weak_long_impulse_outcomes(since_ts: float) -> dict:

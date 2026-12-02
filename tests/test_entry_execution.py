@@ -55,7 +55,7 @@ def test_read_only_worker_persists_verified_last_fill_for_an_already_closed_posi
     with (caplog.at_level('INFO'),
           patch('src.autotrader._creds_of', return_value={'connection':'local'}),
           patch.object(entry_execution.okx, 'get_order_by_client_id',
-                       side_effect=[(False,'temporary'), (True,receipt(now))]) as fetch,
+                       side_effect=[(False,'temporary'), (True,receipt(now) | {'avgPx': '100.12'})]) as fetch,
           patch.object(entry_execution.okx, 'place_market_entry') as market):
         entry_execution.audit_entry_fills()
         # Allow the next scheduled retry without advancing the test clock.
@@ -66,7 +66,28 @@ def test_read_only_worker_persists_verified_last_fill_for_an_already_closed_posi
     assert fetch.call_count == 2
     market.assert_not_called()
     with db._conn() as conn:
-        stamp, status = conn.execute('SELECT entry_last_fill_ms,status FROM autotrade_positions WHERE id=?',
-                                     (intent,)).fetchone()
-    assert (stamp, status) == (round(now*1000), 'CLOSED')
+        row = conn.execute('SELECT entry_last_fill_ms,status,entry_px,entry_order_avg_px '
+                           'FROM autotrade_positions WHERE id=?', (intent,)).fetchone()
+    assert tuple(row) == (round(now*1000), 'CLOSED', 100., 100.12)
     assert 'entry fill confirmed' in caplog.text and 'entry1' not in caplog.text
+
+
+def test_existing_fill_clock_can_gain_its_verified_price_but_cannot_be_revised(journal):
+    signal, intent = journal
+    assert db.at_mark_entry_submitting(intent, expected_signal_id=signal)
+    assert db.at_activate_entry_intent(intent, 2., 100., 4., 'oco1', 99.)
+    now = time.time()
+    stamp = round(now * 1000)
+    assert db.at_record_entry_fill_check(intent, 'entry1', now - 121, stamp)
+    assert not db.at_record_entry_fill_check(intent, 'entry1', now, stamp + 1, average_px=104.)
+    assert not db.at_record_entry_fill_check(intent, 'other', now, stamp, average_px=104.)
+    with (patch('src.autotrader._creds_of', return_value={'connection': 'local'}),
+          patch.object(entry_execution.okx, 'get_order_by_client_id',
+                       return_value=(True, receipt(now) | {'avgPx': '100.12'})) as fetch):
+        entry_execution.audit_entry_fills()
+        entry_execution.audit_entry_fills()
+    fetch.assert_called_once()
+    position = db.at_open_positions_for_signal(signal)[0]
+    assert position['entry_last_fill_ms'] == stamp
+    assert position['entry_order_avg_px'] == 100.12
+    assert not db.at_record_entry_fill_check(intent, 'entry1', now, stamp, average_px=104.)

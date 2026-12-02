@@ -42,14 +42,25 @@ def audit_entry_fills():
             user = db.at_get(position['user_id'])
             creds = _creds_of(user) if user and user.get('allowed') else None
             fill_ms = None
+            average_px = None
             if creds:
                 ok, order = okx.get_order_by_client_id(
                     creds, position['inst_id'], position['client_order_id'], timeout=2)
                 if ok:
                     fill_ms = confirmed_last_fill_ms(order, position, time.time())
+                    if fill_ms is not None and not isinstance(order.get('avgPx'), bool):
+                        try:
+                            price = float(order.get('avgPx'))
+                            if math.isfinite(price) and price > 0:
+                                average_px = price
+                        except (TypeError, ValueError, OverflowError):
+                            pass
+            # A different receipt cannot revise the already confirmed fill.
+            if position['entry_last_fill_ms'] is not None and fill_ms != position['entry_last_fill_ms']:
+                fill_ms = average_px = None
             recorded = db.at_record_entry_fill_check(position['id'], position['client_order_id'],
-                                                     time.time(), fill_ms)
-            if fill_ms is not None and recorded:
+                                                     time.time(), fill_ms, average_px=average_px)
+            if fill_ms is not None and recorded and position['entry_last_fill_ms'] is None:
                 tp1_time = position['tp1_hit_at']
                 close_time = position['signal_closed_at']
                 log.info('entry fill confirmed signal=%s inst=%s last_fill_ms=%s published_to_fill_ms=%s '
