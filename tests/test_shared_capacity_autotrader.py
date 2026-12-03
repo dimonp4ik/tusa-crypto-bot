@@ -5,17 +5,19 @@ from types import SimpleNamespace
 from unittest.mock import Mock,patch
 import pytest
 from src import autotrader as at
+from src.shared_capacity_runtime import ReservationRefused
 from src.shared_capacity_transport import CapacityUnavailable
 
 
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
                   refresh_ask=None, submit_allowed=True, latest_equity=None, resize_allowed=True,
-                  dispatch_delay=None):
+                  dispatch_delay=None, refusal_code=None):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     shared=SimpleNamespace(enabled=True,prepare=Mock(return_value=prepare),
         reserve=Mock(return_value='a'*32),begin=Mock(),maintenance=Mock(),release_unsent=Mock())
     if reserve_error:shared.reserve.side_effect=CapacityUnavailable('lost reserve response')
+    if refusal_code:shared.reserve.side_effect=ReservationRefused(refusal_code)
     if begin_error:shared.begin.side_effect=CapacityUnavailable('lost begin response')
     clock=[100.]
     wall = [time.time()]
@@ -25,8 +27,9 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
     with ExitStack() as stack:
         for name,value in [('_creds_of',{'test':True}),('at_has_open_position',False),
             ('at_set_balance',None),('get_bot_state',None),
-            ('set_signal_size_mult',None),('at_all_open_positions',[]),('_dm',None),('_entry_skip',None)]:
+            ('set_signal_size_mult',None),('at_all_open_positions',[]),('_dm',None)]:
             stack.enter_context(patch.object(at,name,return_value=value))
+        shared.skip = stack.enter_context(patch.object(at, '_entry_skip'))
         for name,value in [('validate_autotrade_account',(True,dict(account_uid='123',position_mode='net_mode'))),
             ('get_balance',(True,128.)),('get_open_position_margin',(True,dict(count=0,inst_ids=(),margin_usd=0.,margin_by_inst={}))),
             ('get_xperp_spec',spec),('get_last_price',100.),('get_position_size',(True,0)),
@@ -78,6 +81,15 @@ def test_shared_network_failure_closes_only_unsent_intent_and_never_places_order
 def test_unready_coordinator_refuses_before_creating_entry():
     _,create,mark,close,order=entry_harness(prepare=False)
     create.assert_not_called();mark.assert_not_called();close.assert_not_called();order.assert_not_called()
+
+
+def test_reservation_refusal_reports_position_limit_and_sends_no_order():
+    shared, _, mark, close, order = entry_harness(refusal_code="position_limit")
+    mark.assert_not_called()
+    order.assert_not_called()
+    close.assert_called_once_with(91, "ENTRY_SHARED_REFUSED")
+    assert "position_limit" in shared.skip.call_args.args[3]
+    assert "лимит позиций на общем счёте" in shared.skip.call_args.args[4]
 
 
 def test_signal_closed_during_reservation_never_submits_to_okx():
