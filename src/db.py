@@ -2075,6 +2075,67 @@ def record_setup_decision_book(setup_id: int, *, spread_bps: float,
         return bool(cur.rowcount)
 
 
+def record_breakout_publication_quote(setup_id: int, *, bid: float, ask: float,
+                                     observed_at: float) -> None:
+    """Keep the original publication quote separate from later fill snapshots."""
+    at = _book_observation_time(observed_at)
+    if at is None or not all(math.isfinite(p) for p in (bid, ask)) or not 0 < bid < ask:
+        return
+    with _conn() as c:
+        c.execute("""
+            UPDATE setup_log SET decision_context_json = json_set(
+                decision_context_json,
+                '$.decision_evidence.breakout_quote_bid', ?,
+                '$.decision_evidence.breakout_quote_ask', ?,
+                '$.decision_evidence.breakout_quote_at', ?)
+             WHERE id = ? AND source = 'venue_shadow_profit_first_2r'
+               AND CASE WHEN json_valid(decision_context_json) THEN
+                   json_extract(decision_context_json, '$.decision_evidence.family') = 'breakout'
+                   AND json_type(decision_context_json, '$.decision_evidence.breakout_quote_at') IS NULL
+                   ELSE 0 END
+        """, (bid, ask, at, setup_id))
+
+
+def breakout_publication_outcomes(since_ts: float) -> dict:
+    """Compare realized signal-model outcomes at the unchanged breakout boundary."""
+    with _conn() as c:
+        rows = c.execute("""
+            SELECT s.id AS signal_id, s.direction, s.status, s.closed_at, s.realized_r,
+                   q.decision_context_json
+              FROM signals AS s JOIN setup_log AS q ON q.signal_id = s.id
+             WHERE q.source = 'venue_shadow_profit_first_2r' AND s.opened_at >= ?
+               AND q.decision_context_json IS NOT NULL
+             ORDER BY s.id, q.id
+        """, (since_ts,)).fetchall()
+    groups = {name: dict(observed=0, closed=0, stops=0, gross_r=0.)
+              for name in ("outside", "back_inside")}
+    seen = set()
+    for row in rows:
+        if row["signal_id"] in seen:
+            continue
+        try:
+            context = json.loads(row["decision_context_json"])["decision_evidence"]
+            side = row["direction"]
+            if context["family"] != "breakout" or side not in ("LONG", "SHORT"):
+                continue
+            edge, bid, ask = (float(context[k]) for k in (
+                "breakout_level", "breakout_quote_bid", "breakout_quote_ask"))
+            if not all(math.isfinite(p) for p in (edge, bid, ask)) or edge <= 0 or not 0 < bid < ask:
+                continue
+        except (ValueError, KeyError, TypeError, OverflowError):
+            continue
+        seen.add(row["signal_id"])
+        inside = ask <= edge if side == "LONG" else bid >= edge
+        g = groups["back_inside" if inside else "outside"]
+        g["observed"] += 1
+        net = row["realized_r"]
+        if row["closed_at"] is not None and isinstance(net, (int, float)) and math.isfinite(net):
+            g["closed"] += 1
+            g["stops"] += row["status"] == "SL_HIT"
+            g["gross_r"] += net
+    return groups
+
+
 def get_book_factor_stats(since_ts: float = 0.0) -> dict:
     """Summarize causal order-book coverage and resolved outcome buckets."""
     with _conn() as c:

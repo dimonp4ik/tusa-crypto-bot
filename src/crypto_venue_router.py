@@ -211,10 +211,14 @@ def family_signals(candles: dict) -> list[dict]:
         result.append({**common, "family": "trend_pullback", "direction": "LONG"})
     elif mean < slow and last > mean + .5 * atr and last < slow and last < close[-2]:
         result.append({**common, "family": "trend_pullback", "direction": "SHORT"})
-    if last > max(map(float, high[-21:-1])) and last > slow:
-        result.append({**common, "family": "breakout", "direction": "LONG"})
-    elif last < min(map(float, low[-21:-1])) and last < slow:
-        result.append({**common, "family": "breakout", "direction": "SHORT"})
+    breakout_high = max(map(float, high[-21:-1]))
+    breakout_low = min(map(float, low[-21:-1]))
+    if last > breakout_high and last > slow:
+        result.append({**common, "family": "breakout", "direction": "LONG",
+                       "breakout_level": breakout_high})
+    elif last < breakout_low and last < slow:
+        result.append({**common, "family": "breakout", "direction": "SHORT",
+                       "breakout_level": breakout_low})
     return result
 
 

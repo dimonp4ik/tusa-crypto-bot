@@ -4,6 +4,8 @@ from unittest.mock import Mock, patch
 import pytest
 
 import main
+from src import db
+from src.crypto_venue_router import family_signals
 from src.execution_guard import execution_quote_with_retry
 from src.publication_book import publication_book
 
@@ -70,3 +72,69 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot(caplog):
     if not stock:
         assert 'setup=1 symbol=BILLUSDT bar=980.0 started_ms=1000000 receipts_ms=1000000,1000000 wide=True' in caplog.text
         assert 'setup=2 symbol=LINKUSDT bar=980.0 started_ms=1000000 receipts_ms=1000000 wide=False' in caplog.text
+
+
+@pytest.mark.parametrize("side,close,high,low,expected", [
+    ("LONG", 102., 104., 99., 101.),
+    ("SHORT", 98., 101., 96., 99.),
+])
+def test_breakout_level_comes_from_bars_before_the_signal(side, close, high, low, expected):
+    candles = dict(close=[100.] * 99 + [close], high=[101.] * 99 + [high], low=[99.] * 99 + [low])
+    breakout = next(row for row in family_signals(candles) if row["family"] == "breakout")
+    assert breakout["direction"] == side
+    assert breakout["breakout_level"] == expected
+
+
+def test_breakout_audit_preserves_publication_quote_and_counts_closed_signals(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "audit.db"))
+    db.init_db()
+    now = main.time.time()
+    controls = [
+        ("LONG", 100.02, 99.99, 100.01, "SL_HIT", -1.05),
+        ("SHORT", 100., 100.01, 100.03, "SL_HIT", -1.),
+        ("LONG", 99.98, 99.99, 100.01, "OPEN", None),
+        ("SHORT", 100., 99.97, 99.99, "TP2_HIT", 2.),
+    ]
+    for side, boundary, bid, ask, status, rr in controls:
+        analysis = dict(source="venue_shadow_profit_first_2r", symbol="TEST", direction=side,
+                        current_price=100., _decision_context=dict(family="breakout", breakout_level=boundary))
+        setup = db.log_setup_candidate(analysis)
+        signal = db.log_signal(analysis, 101., 102., 99.)
+        db.link_setup_to_signal(setup, signal)
+        db.record_breakout_publication_quote(setup, bid=bid, ask=ask, observed_at=now)
+        db.record_breakout_publication_quote(setup, bid=110., ask=111., observed_at=now)
+        if status != "OPEN":
+            db.update_signal_status(signal, status, exit_price=100., realized_r=rr)
+
+    empty = dict(source="venue_shadow_profit_first_2r", symbol="TEST", direction="LONG",
+                 current_price=100., _decision_context=dict(family="breakout", breakout_level=100.))
+    setup = db.log_setup_candidate(empty)
+    signal = db.log_signal(empty, 101., 102., 99.)
+    db.link_setup_to_signal(setup, signal)
+    db.record_breakout_publication_quote(setup, bid=101., ask=99., observed_at=now)
+    assert db.breakout_publication_outcomes(now - 60) == {
+        "back_inside": dict(observed=2, closed=2, stops=2, gross_r=-2.05),
+        "outside": dict(observed=2, closed=1, stops=0, gross_r=2.),
+    }
+
+
+def test_breakout_audit_keeps_preflight_distinct_from_research_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "audit.db"))
+    db.init_db()
+    now = main.time.time()
+    ctx = dict(family="breakout", breakout_level=100.02)
+    analysis = dict(source="venue_shadow_profit_first_2r", symbol="TESTUSDT", direction="LONG",
+                    current_price=100., _decision_context=ctx)
+    _, snap, observed = publication_book(lambda: book(2., now * 1000), clock=lambda: now)
+    first = db.log_setup_candidate(analysis)
+    second = db.log_setup_candidate(analysis)
+    for setup in (first, second):
+        db.link_setup_to_signal(setup, db.log_signal(analysis, 101., 102., 99.))
+    with patch.object(main, "get_xperp_instruments", return_value={"TEST": "TEST-X"}), \
+            patch.object(main._okx_trade, "get_xperp_spec", return_value={"ctVal": 1.}), \
+            patch.object(main._okx_trade, "get_order_book", return_value=book(2.)):
+        main._record_candidate_decision_books([
+            (dict(analysis, _publication_book=(snap, observed)), first),
+            (analysis, second),
+        ])
+    assert db.breakout_publication_outcomes(now - 60)["back_inside"]["observed"] == 1

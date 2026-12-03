@@ -89,6 +89,7 @@ from src.db import (
     resolve_sent_setups_from_signals, backfill_setup_signal_links, get_weekly_stats,
     get_unresolved_venue_setups, mark_setup_resolved,
     record_setup_decision_book, get_book_factor_stats,
+    record_breakout_publication_quote, breakout_publication_outcomes,
     at_add_allowed, at_remove, at_get, at_all_allowed, at_set_keys, at_set_mode,
     at_set_active, at_set_balance, at_set_tp1_close_pct, watch_stats,
     get_today_sl_streak, get_recent_signals, get_signal_by_id,
@@ -902,6 +903,18 @@ def status():
                         f"{pause['unpriced']} unpriced. ")
     except Exception:
         pause_status = "Loss-pause shadow: unavailable. "
+    try:
+        breakout = breakout_publication_outcomes(time.time() - 30 * 86400)
+        outside, inside = breakout["outside"], breakout["back_inside"]
+        breakout_status = (
+            f"Пробой по стакану · аудит перед публикацией: "
+            f"за уровнем {outside['closed']}/{outside['observed']} закрыто, "
+            f"{outside['stops']} стопов ({outside['gross_r']:+.2f}R до затрат); "
+            f"внутри {inside['closed']}/{inside['observed']} закрыто, "
+            f"{inside['stops']} стопов ({inside['gross_r']:+.2f}R до затрат). "
+        )
+    except Exception:
+        breakout_status = "Пробой по стакану · аудит временно недоступен. "
     return (f"Mode: {DEPLOYMENT_MODE}. Strategy: audited direct-venue router. "
             f"Build: {deploy_sha}. "
             f"Execution: {_execution_state_text()}. "
@@ -915,7 +928,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. "
-            f"{tp1_status}{wick_status}{pause_status}"
+            f"{tp1_status}{wick_status}{pause_status}{breakout_status}"
             f"{_crypto_filter_results().replace(chr(10), ' | ')}. "
             f"{_crypto_scan_status_text().replace(chr(10), ' | ')}"), 200
 
@@ -4382,10 +4395,15 @@ def _record_candidate_decision_books(
         if not setup_id or not inst_id:
             continue
         try:
+            preflight = analysis.get('_publication_book')
+            context = analysis.get("_decision_context") or {}
+            if preflight and context.get("family") == "breakout" and context.get("breakout_level"):
+                snap, book_observed_at = preflight
+                record_breakout_publication_quote(setup_id, bid=snap.best_bid, ask=snap.best_ask,
+                                                 observed_at=book_observed_at)
             spec = _okx_trade.get_xperp_spec(inst_id)
             if not spec:
                 continue
-            preflight = analysis.get('_publication_book')
             if preflight:
                 snap, book_observed_at = preflight
                 depth_usd = snap.depth_usd * float(spec['ctVal'])
