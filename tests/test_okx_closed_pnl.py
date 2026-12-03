@@ -103,6 +103,44 @@ def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tm
     }
 
 
+def test_real_result_for_minimum_tp1_uses_only_owned_positions_marked_while_open():
+    rows = [position(i, pnl_value=value) for i, value in enumerate(("-0.20", "2.20", "3.20", "4.20"))]
+    fills = [f for i, row in enumerate(rows) for f in lifecycle(row, f"entry{i}", 400 - i * 100)]
+    stamps = [(int(r["cTime"]) + 5000) / 1000 for r in rows]
+    registered = {
+        "entry0": (INSTRUMENT, "LONG", "breakout", stamps[0]),
+        "entry1": (INSTRUMENT, "LONG", "breakout", int(rows[1]["cTime"]) / 1000 - 1),
+        "entry2": (INSTRUMENT, "LONG", "breakout", int(rows[2]["uTime"]) / 1000 + 1),
+    }
+    report = pnl.reconcile(lambda path, _: (True, rows if path == pnl._HISTORY else fills),
+                           registered, now_ms=NOW)
+    assert report["matched"] == 3
+    assert report["bot"] == {"USDC": Decimal("5.20")}
+    assert report["tp1_below_minimum"] == dict(count=1, losses=1, net={"USDC": Decimal("-0.20")})
+    assert "объём ниже минимума OKX* — -0.2000 USDC" in pnl.format_closed_pnl(report)
+
+
+def test_tp1_evidence_is_persisted_at_activation_and_legacy_rows_are_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "pnl.db"))
+    db.init_db()
+    signal = db.log_signal(dict(symbol="LINKUSDT", direction="LONG", current_price=100.), 101., 102., 99.)
+    db.update_signal_status(signal, "TP1_PARTIAL", exit_price=101.)
+    observed = db.get_signal_by_id(signal)["tp1_hit_at"]
+    intent = db.at_create_entry_intent(signal, 20, INSTRUMENT, "LONG", 2., 100., 3., 99., "documented")
+    assert db.at_mark_entry_submitting(intent)
+    assert db.at_activate_entry_intent(intent, 2., 100., 3., "oco", 99., tp1_skipped_minimum=True)
+
+    with db._conn() as connection:
+        connection.execute(
+            """INSERT INTO autotrade_positions
+               (signal_id, user_id, inst_id, direction, sz, opened_at, client_order_id, entry_submit_started_at)
+               VALUES (?, 20, ?, 'LONG', 1, 100, 'legacy', 101)""", (signal, INSTRUMENT))
+    assert db.at_entry_order_identities(20, include_tp1=True) == {
+        "documented": (INSTRUMENT, "LONG", None, observed),
+        "legacy": (INSTRUMENT, "LONG", None, None),
+    }
+
+
 def test_pagination_reads_older_rows_and_rejects_a_nonadvancing_cursor():
     one = position(0, pnl_value="1")
     two = position(1, pnl_value="2")

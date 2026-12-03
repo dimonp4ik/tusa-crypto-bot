@@ -159,7 +159,7 @@ def reconcile(request, registered, *, now_ms):
         return None
 
     account_result = dict(account=dict(account), positions=len(lifetimes), partial=ignored,
-                          bot={}, matched=0, by_filter={}, attribution_available=False)
+                          bot={}, matched=0, by_filter={}, tp1_below_minimum=None, attribution_available=False)
     if not lifetimes:
         return dict(account_result, attribution_available=True)
     if not registered:
@@ -180,6 +180,7 @@ def reconcile(request, registered, *, now_ms):
             grouped[fill["instId"], fill["posSide"]].append(fill)
         bot = defaultdict(Decimal)
         filters = {}
+        unbanked = dict(count=0, losses=0, net=defaultdict(Decimal))
         matched = 0
         used = set()
         for row, life, value in possible:
@@ -201,7 +202,15 @@ def reconcile(request, registered, *, now_ms):
             subgroup = filters.setdefault(key, {"count": 0, "net": defaultdict(Decimal)})
             subgroup["count"] += 1
             subgroup["net"][currency] += value
-        return dict(account_result, bot=dict(bot), matched=matched, by_filter=filters, attribution_available=True)
+            observed = identity[3] if len(identity) > 3 else None
+            if isinstance(observed, (int, float)) and opened <= observed * 1000 <= closed:
+                # The signal time is local evidence that the bot saw TP1.
+                # Only exchange-confirmed lifetimes contribute cash.
+                unbanked["count"] += 1
+                unbanked["losses"] += value < 0
+                unbanked["net"][currency] += value
+        return dict(account_result, bot=dict(bot), matched=matched, by_filter=filters,
+                    tp1_below_minimum=unbanked if unbanked["count"] else None, attribution_available=True)
     except (ValueError, InvalidOperation, OverflowError, KeyError, TypeError):
         return account_result
 
@@ -227,6 +236,9 @@ def format_closed_pnl(report):
         ]
         if details:
             lines.append("\n".join(details))
+        if group := report.get("tp1_below_minimum"):
+            lines.append(f"*Бот отметил TP1, объём ниже минимума OKX* — {amounts(group['net'])} "
+                         f"· закрыто позиций {group['count']} · в минус {group['losses']}.")
         lines.append("Результат этого бота уже входит в итог общего счёта.")
     elif count:
         lines.append("Результат входов этого бота пока не подтверждён исполнениями OKX.")
@@ -256,7 +268,8 @@ def start_user_report(user_id, connection, deliver):
             def request(path, params):
                 return okx_trader._request(credentials, "GET", path, params=params, timeout=5)
 
-            report = reconcile(request, at_entry_order_identities(user_id), now_ms=int(time.time()*1000))
+            report = reconcile(request, at_entry_order_identities(user_id, include_tp1=True),
+                               now_ms=int(time.time()*1000))
             current = at_get(user_id) or {}
             if not current.get("allowed") or any(current.get(key) != connection.get(key)
                     for key in ("api_key_enc", "api_secret_enc", "passphrase_enc")):

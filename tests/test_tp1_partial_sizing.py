@@ -71,6 +71,7 @@ def test_live_open_keeps_full_runner_and_reports_unplaceable_five_percent():
             ("at_activate_entry_intent", True),
         ]:
             stack.enter_context(patch.object(at, name, return_value=value))
+        activate = at.at_activate_entry_intent
         stack.enter_context(patch.object(
             at, "_dm", side_effect=lambda _uid, text: messages.append(text)))
         for name, value in [
@@ -103,6 +104,7 @@ def test_live_open_keeps_full_runner_and_reports_unplaceable_five_percent():
             signal, "BTC-USDT-SWAP", "BTC")
 
     partial_order.assert_not_called()
+    assert activate.call_args.kwargs["tp1_skipped_minimum"] is True
     assert messages
     assert "минимум 20.0%" in messages[-1]
     assert "Частичный ордер не выставлен" in messages[-1]

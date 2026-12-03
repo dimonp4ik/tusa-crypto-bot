@@ -560,6 +560,7 @@ def init_db():
         """)
         _ensure_column(c, "autotrade_positions", "tp1_algo_id", "TEXT")
         _ensure_column(c, "autotrade_positions", "tp1_sz", "REAL")
+        _ensure_column(c, "autotrade_positions", "tp1_skipped_minimum", "INTEGER")
         _ensure_column(c, "autotrade_positions", "entry_filled_sz", "REAL")
         _ensure_column(c, "autotrade_positions", "entry_last_fill_ms", "INTEGER")
         _ensure_column(c, "autotrade_positions", "entry_order_avg_px", "REAL")
@@ -2799,12 +2800,15 @@ def at_get(user_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def at_entry_order_identities(user_id: int) -> dict:
+def at_entry_order_identities(user_id: int, *, include_tp1: bool = False) -> dict:
     """Return submitted client IDs and verified local family labels for this user."""
     with _conn() as c:
         rows = c.execute("""
-            SELECT p.client_order_id, p.inst_id, p.direction, q.decision_context_json
+            SELECT p.client_order_id, p.inst_id, p.direction, q.decision_context_json,
+                   CASE WHEN p.tp1_skipped_minimum = 1 AND COALESCE(p.tp1_algo_id, '') = ''
+                         AND COALESCE(p.tp1_sz, 0) = 0 THEN s.tp1_hit_at END AS tp1_without_order_at
             FROM autotrade_positions p
+            LEFT JOIN signals s ON s.id = p.signal_id AND s.direction = p.direction
             LEFT JOIN setup_log q ON q.signal_id = p.signal_id
                                  AND q.source = 'venue_shadow_profit_first_2r'
                                  AND q.direction = p.direction
@@ -2812,14 +2816,21 @@ def at_entry_order_identities(user_id: int) -> dict:
               AND p.entry_submit_started_at > 0
         """, (user_id,)).fetchall()
     orders = {}
+    tp1_marks = {}
     for row in rows:
         key = row["client_order_id"]
         _, _, families = orders.setdefault(key, (row["inst_id"], row["direction"], set()))
         family = _profit_first_family(row["decision_context_json"])
         if family is not None:
             families.add(family)
-    return {key: (inst, direction, next(iter(families)) if len(families) == 1 else None)
-            for key, (inst, direction, families) in orders.items()}
+        if include_tp1:
+            tp1_marks.setdefault(key, set()).add(row["tp1_without_order_at"])
+    result = {key: (inst, direction, next(iter(families)) if len(families) == 1 else None)
+              for key, (inst, direction, families) in orders.items()}
+    if include_tp1:
+        return {key: (*identity, next(iter(tp1_marks[key])) if len(tp1_marks[key]) == 1 else None)
+                for key, identity in result.items()}
+    return result
 
 
 def at_all_allowed() -> list:
@@ -3221,17 +3232,18 @@ def at_activate_entry_intent(pos_id: int, sz: float, entry_px: float,
                              margin_usd: float, sl_algo_id: str, sl_px: float,
                              tp1_algo_id: str = None,
                              tp1_sz: float = None, *,
-                             entry_filled_sz: float | None = None) -> bool:
+                             entry_filled_sz: float | None = None,
+                             tp1_skipped_minimum: bool = False) -> bool:
     """Commit a pending entry only after exchange protection is installed."""
     with _conn() as c:
         cur = c.execute("""
             UPDATE autotrade_positions
             SET sz = ?, entry_px = ?, margin_usd = ?, sl_algo_id = ?,
                 sl_px = ?, tp1_algo_id = ?, tp1_sz = ?, status = 'OPEN',
-                entry_filled_sz = ?, error = NULL
+                entry_filled_sz = ?, tp1_skipped_minimum = ?, error = NULL
             WHERE id = ? AND status = 'ENTRY_PENDING'
         """, (sz, entry_px, margin_usd, sl_algo_id, sl_px,
-              tp1_algo_id, tp1_sz, entry_filled_sz, pos_id))
+              tp1_algo_id, tp1_sz, entry_filled_sz, int(tp1_skipped_minimum), pos_id))
         return cur.rowcount == 1
 
 

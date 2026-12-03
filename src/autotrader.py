@@ -862,6 +862,7 @@ def _open_for_account_locked(
     # Independent of the OCO above (SL/TP2 keep covering whatever remains).
     tp1_algo_id = None
     tp1_sz      = None
+    tp1_skipped_minimum = False
     try:
         close_pct = float(u.get("tp1_close_pct") or 0)
     except (TypeError, ValueError):
@@ -916,6 +917,7 @@ def _open_for_account_locked(
         else:
             _min_sz = partial["minimum_size"]
             _min_pct = partial["minimum_pct"]
+            tp1_skipped_minimum = _min_sz > 0 and not u.get("tp1_minimum_close")
             log.warning(
                 "autotrade TP1 partial below contract minimum %s %s: "
                 "requested %.4g%% of %s, minimum %s (%.4g%%)",
@@ -942,7 +944,7 @@ def _open_for_account_locked(
         activated = at_activate_entry_intent(
             intent_id, _pos_sz, _fill_px, margin, algo_id, sl_px,
             tp1_algo_id=tp1_algo_id, tp1_sz=tp1_sz,
-            entry_filled_sz=confirmed_size)
+            entry_filled_sz=confirmed_size, tp1_skipped_minimum=tp1_skipped_minimum)
         if not activated:
             raise RuntimeError("entry intent is missing or no longer pending")
     except Exception as _db_err:
