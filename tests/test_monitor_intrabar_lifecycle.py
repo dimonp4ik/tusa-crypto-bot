@@ -1,6 +1,8 @@
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import pytest
+
 import main
 from src import telegram_notifier as notifier
 from src import db
@@ -63,6 +65,84 @@ def test_one_poll_crossing_both_targets_records_and_notifies_both():
         "TP1_PARTIAL", "TP2_HIT"]
     assert [item.args[1] for item in mirror.call_args_list] == [
         "TP2_HIT"]
+
+
+def native_fixed_runner(**overrides):
+    values = dict(reason='Forward X-Perp shadow module: profit_first_material_2r',
+                  opened_at=900., strategy_entry_bar_ts=900., strategy_bar_seconds=900,
+                  strategy_tp1_close_frac=.05)
+    return signal(**(values | overrides))
+
+
+def contested_strategy_bar(opening=100., high=102.2, low=98.8, close=102.1):
+    return dict(time=[1800.], open=[opening], high=[high], low=[low], close=[close], confirmed=[0])
+
+
+def minute(stamp, opening, high, low, close, volume=1):
+    return [str(stamp * 1000), *map(str, (opening, high, low, close, volume, volume)), '0', '1']
+
+
+def test_native_runner_records_tp1_then_original_stop_before_later_tp2():
+    bars = contested_strategy_bar()
+    minutes = [minute(1800, 100, 101.2, 100, 101.1), minute(1860, 98.8, 99.3, 98.8, 99.3),
+               minute(1920, 100, 102.2, 100, 102.1)]
+    with patch('src.binance_client.get_xperp_entry_minutes', return_value=minutes) as load:
+        update, notify, mirror = run_monitor(native_fixed_runner(), bars)
+
+    load.assert_called_once_with('TESTUSDT', 1800, 1980)
+    assert [call.args[1] for call in update.call_args_list] == ['TP1_PARTIAL', 'TP1_STOP']
+    assert [call.args[1] for call in notify.call_args_list] == ['TP1_PARTIAL', 'TP1_STOP']
+    assert update.call_args.args[2] == 98.8
+    assert update.call_args.kwargs['realized_r'] == pytest.approx(-1.09)
+    assert mirror.call_args.args[1:3] == ('TP1_STOP', 98.8)
+
+
+@pytest.mark.parametrize(('direction', 'open_px', 'target_print', 'reverse_print', 'target', 'stop'), [
+    ('LONG', 100.6, 102.2, 99.8, 102., 99.),
+    ('SHORT', 99.4, 97.8, 100.2, 98., 101.),
+])
+def test_native_runner_later_tp2_beats_breakeven_when_okx_traded_target_first(
+        direction, open_px, target_print, reverse_print, target, stop):
+    bars = contested_strategy_bar(open_px, max(target_print, reverse_print), min(target_print, reverse_print),
+                                  reverse_print)
+    minutes = [minute(1800, open_px, max(open_px, target_print), min(open_px, target_print), target_print),
+               minute(1860, *([reverse_print] * 4)), minute(1920, *([reverse_print] * 4))]
+    row = native_fixed_runner(direction=direction, tp1=(100 + target) / 2, tp2=target, sl=stop,
+                              status='TP1_PARTIAL', runner_activation_bar_ts=900.)
+    with patch('src.binance_client.get_xperp_entry_minutes', return_value=minutes):
+        update, notify, mirror = run_monitor(row, bars)
+
+    assert update.call_args.args[1:3] == ('TP2_HIT', target)
+    assert update.call_args.kwargs['realized_r'] == pytest.approx(1.95)
+    assert notify.call_args.args[1:3] == mirror.call_args.args[1:3] == ('TP2_HIT', target)
+
+
+def test_native_runner_does_not_close_on_incomplete_ambiguous_evidence():
+    with patch('src.binance_client.get_xperp_entry_minutes', return_value=[]) as load:
+        update, notify, mirror = run_monitor(native_fixed_runner(), contested_strategy_bar())
+    load.assert_called_once_with('TESTUSDT', 1800, 1980)
+    update.assert_not_called()
+    notify.assert_not_called()
+    mirror.assert_not_called()
+
+
+def test_native_runner_uses_trade_order_when_tp1_sl_and_tp2_share_one_second():
+    bars = contested_strategy_bar(close=98.8)
+    minutes = [minute(1800, 100, 102.2, 98.8, 98.8, 3), minute(1860, 98.8, 98.8, 98.8, 98.8, 0),
+               minute(1920, 98.8, 98.8, 98.8, 98.8, 0)]
+    seconds = [minute(t, 100, 100, 100, 100, 0) for t in range(1800, 1860)]
+    seconds[5] = minute(1805, 100, 102.2, 98.8, 98.8, 3)
+    tape = [dict(ts=1_805_100, tradeId=9, px=102.2, sz=1), dict(ts=1_805_200, tradeId=10, px=98.8, sz=1),
+            dict(ts=1_805_000, tradeId=8, px=100, sz=1)]
+    with patch('src.binance_client.get_xperp_entry_minutes', return_value=minutes), \
+            patch('src.binance_client.get_xperp_entry_seconds', return_value=seconds), \
+            patch('src.binance_client.get_xperp_entry_second_trades', return_value=tape) as load:
+        update, notify, mirror = run_monitor(native_fixed_runner(), bars)
+
+    load.assert_called_once_with('TESTUSDT', 1805)
+    assert [call.args[1] for call in update.call_args_list] == ['TP1_PARTIAL', 'TP2_HIT']
+    assert [call.args[1] for call in notify.call_args_list] == ['TP1_PARTIAL', 'TP2_HIT']
+    assert mirror.call_args.args[1:3] == ('TP2_HIT', 102.)
 
 
 def test_monitor_prioritizes_all_exchange_actions_over_telegram_delivery():

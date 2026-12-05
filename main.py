@@ -3786,17 +3786,25 @@ def _check_open_signals():
             else:
                 monitor_from = float(sig.get("tp1_hit_at") or opened_at)
             df = _slice_candles_from_open(df_all, monitor_from)
-            if native_signal and bar_seconds in (300, 900, 3600) and (status == "OPEN" or fixed_be_runner):
+            native_bar_monitor = native_signal and bar_seconds in (300, 900, 3600)
+            if native_bar_monitor and (status == "OPEN" or fixed_be_runner):
                 from src.binance_client import (get_xperp_entry_minutes, get_xperp_entry_seconds,
                                                 get_xperp_entry_second_trades)
-                from src.entry_window import EntryWindowUnavailable, clip_native_entry_bar
+                from src.entry_window import EntryWindowUnavailable, clip_native_entry_bar, resolve_fixed_runner_conflict
+
+                def load_minutes(start, end):
+                    return get_xperp_entry_minutes(sig['symbol'], start, end)
+
+                def load_seconds(start):
+                    return get_xperp_entry_seconds(sig['symbol'], start)
+
+                def load_trades(start):
+                    return get_xperp_entry_second_trades(sig['symbol'], start)
 
                 try:
                     df = clip_native_entry_bar(df, opened_at=opened_at, bar_seconds=bar_seconds,
                         direction=direction, sl=sl, tp1=tp1, tp2=tp2, now=time.time(),
-                        load_minutes=lambda start,end: get_xperp_entry_minutes(sig['symbol'], start, end),
-                        load_seconds=lambda start: get_xperp_entry_seconds(sig['symbol'], start),
-                        load_second_trades=lambda start: get_xperp_entry_second_trades(sig['symbol'], start))
+                        load_minutes=load_minutes, load_seconds=load_seconds, load_second_trades=load_trades)
                 except Exception as exc:
                     reason = str(exc) if type(exc) is EntryWindowUnavailable else type(exc).__name__
                     log.warning('Native entry-window verification deferred #%s (%s)', sig['id'], reason)
@@ -3916,6 +3924,7 @@ def _check_open_signals():
                         exit_price=exit_px, sl=sl, tp1=tp1,
                         tp1_fraction=tp1_close_frac, reached_tp1=True)
             _conf_flags = df.get("confirmed") or []
+            activation_ts = float(sig.get("runner_activation_bar_ts") or 0.0)
             for i in range(0 if status == "TP1_PARTIAL" and use_trail else len(df.get("close", []))):
                 if not bar_has_trade(df, i):
                     continue
@@ -3987,6 +3996,33 @@ def _check_open_signals():
                         4,
                     )
 
+                same_activation_bar = fixed_be_runner and activation_ts and strategy_bar <= activation_ts
+                if native_bar_monitor and fixed_be_runner and not stop_close_confirm and risk > 0:
+                    before_tp1 = status == "OPEN"
+                    tp_level = tp1 if before_tp1 else tp2
+                    active_stop = sl if before_tp1 or same_activation_bar else entry
+                    two_touches = (low <= active_stop and high >= tp_level if direction == "LONG"
+                                   else high >= active_stop and low <= tp_level)
+                    if two_touches:
+                        outcome, exit_px, reached = resolve_fixed_runner_conflict(
+                            df, i, direction=direction, stop=active_stop, tp1=tp1, tp2=tp2,
+                            reached_tp1=not before_tp1, strategy_seconds=bar_seconds, now=now,
+                            load_minutes=load_minutes, load_seconds=load_seconds, load_second_trades=load_trades)
+                        crossed_tp1_before_close = before_tp1 and reached
+                        if crossed_tp1_before_close:
+                            runner_activation_bar_ts = strategy_bar
+                        if outcome == "target":
+                            new_status = "TP2_HIT"
+                        elif not reached:
+                            new_status = "SL_HIT"
+                        elif before_tp1 or same_activation_bar:
+                            new_status = "TP1_STOP"
+                        else:
+                            new_status = "BREAKEVEN"
+                        realized_r = marked_r(direction=direction, entry=entry, exit_price=exit_px,
+                                             sl=sl, tp1=tp1, tp1_fraction=tp1_close_frac, reached_tp1=reached)
+                        break
+
                 if status == "OPEN":
                     if direction == "LONG":
                         if _sl_breached:          realized_r = _sl_r; new_status, exit_px = "SL_HIT", _sl_exit_px;  break
@@ -4049,9 +4085,6 @@ def _check_open_signals():
                     else:
                         # Fixed runner: TP2 remains active on the TP1 bar, while
                         # breakeven starts only on the next strategy bar.
-                        activation_ts = float(sig.get("runner_activation_bar_ts") or 0.0)
-                        same_activation_bar = (fixed_be_runner and activation_ts
-                                               and strategy_bar <= activation_ts)
                         if direction == "LONG":
                             if same_activation_bar:
                                 if low <= sl:
@@ -4139,16 +4172,15 @@ def _check_open_signals():
                         reached_tp1=(status == "TP1_PARTIAL"
                                      or crossed_tp1_before_close),
                         entry=entry, sl=sl, tp1=tp1)
-                # TP2 necessarily crosses TP1. Persist and announce the
-                # intermediate transition even when both first appear in one
-                # poll, then close on TP2 below.
+                # Preserve a verified TP1 and its notification when the same
+                # poll also establishes the position's terminal outcome.
                 if (crossed_tp1_before_close and status == "OPEN"
                         and not single_target):
                     update_signal_status(
                         sig["id"], "TP1_PARTIAL", tp1,
                         runner_trail_atr_mult=runner_trail_atr_mult,
                         runner_activation_bar_ts=runner_activation_bar_ts)
-                    log.info(f"  Signal #{sig['id']} {sig['symbol']} → TP1_PARTIAL (same poll as TP2)")
+                    log.info(f"  Signal #{sig['id']} {sig['symbol']} → TP1_PARTIAL (same poll as {new_status})")
                     notifications.append((send_signal_update, (sig, "TP1_PARTIAL", tp1)))
                 observed_at = time.time() if new_status == "TP1_PARTIAL" else None
                 update_signal_status(sig["id"], new_status, exit_px, realized_r=realized_r,
@@ -4191,10 +4223,10 @@ def _check_open_signals():
 def _fixed_be_counterfactual(setup: dict, candles: dict, *, require_ordered_candles=False):
     """Replay a fixed-runner setup with breakeven active from the next bar.
 
-    This mirrors the live monitor's stop-first ordering. On the candle that
-    first reaches TP1 the runner still uses the original stop; breakeven starts
-    on the following strategy candle. Returns a terminal tuple for the supplied
-    bars, or an EXPIRED mark when no bracket event occurs.
+    Unsent setups have no chronologically verified execution path. Use the
+    original stop inside the TP1 candle and breakeven from the next candle.
+    Ambiguous bars use conservative precedence unless ordered evidence is
+    required by the caller, in which case they remain unverified.
     """
     direction = str(setup["direction"])
     sign = 1.0 if direction == "LONG" else -1.0

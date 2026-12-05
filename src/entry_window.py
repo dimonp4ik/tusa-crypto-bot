@@ -70,6 +70,89 @@ def _trades(raw,second,expected):
     return rows
 
 
+def _check_price_aggregation(parent, children):
+    traded = [row for row in children if row[5] > 0]
+    if not traded:
+        raise EntryWindowUnavailable('no public trades in touched bar')
+    prices = (traded[0][1], max(r[2] for r in traded), min(r[3] for r in traded), traded[-1][4])
+    if not all(_near(a, b) for a, b in zip(prices, parent[1:5], strict=True)):
+        raise EntryWindowUnavailable('bar price disagrees with detailed data')
+    # OKX may round base units more aggressively than its contracts field.
+    column = 5 if parent[5] is not None else 6
+    if parent[column] is not None and not _near(math.fsum(r[column] for r in children), parent[column]):
+        raise EntryWindowUnavailable('bar volume disagrees with detailed data')
+
+
+def resolve_fixed_runner_conflict(frame, index, *, direction, stop, tp1, tp2, reached_tp1,
+                                  strategy_seconds, now, load_minutes, load_seconds, load_second_trades):
+    """Find the first terminal barrier in a touched bar, preserving any earlier TP1."""
+    sign = 1 if direction == 'LONG' else -1
+    at = float(frame['time'][index])
+    if at != int(at):
+        raise EntryWindowUnavailable('ambiguous fractional trade')
+    stamp = int(at)
+    width = strategy_seconds if stamp % strategy_seconds == 0 else 60 if stamp % 60 == 0 else 1
+    parent = (stamp, *(float(frame[k][index]) for k in ('open', 'high', 'low', 'close')),
+              *(float(frame[k][index]) if k in frame else None for k in ('volume_contracts', 'volume')))
+    near, far, barrier = sign * tp1, sign * tp2, sign * stop
+
+    def replay(row, step, reached):
+        stamp, opening, high, low = row[:4]
+        if row[5] == 0:
+            return None, reached
+        price = sign * opening
+        if price <= barrier:
+            return ('stop', opening, reached), reached
+        if price >= far:
+            return ('target', tp2, True), True
+        reached = reached or price >= near
+        adverse, favorable = (low, high) if sign == 1 else (-high, -low)
+        stop_hit = adverse <= barrier
+        target_hit = favorable >= (far if reached else near)
+        if stop_hit and target_hit:
+            for child, child_step in finer(row, step):
+                result, reached = replay(child, child_step, reached)
+                if result is not None:
+                    return result, reached
+            raise EntryWindowUnavailable('ambiguous exit needs a confirmed trade sequence')
+        if stop_hit:
+            return ('stop', stop, reached), reached
+        if favorable >= far:
+            return ('target', tp2, True), True
+        return None, reached or favorable >= near
+
+    def finer(row, step):
+        start = row[0]
+        if step > 60:
+            end = min(start + step, int(now // 60) * 60)
+            if end <= start:
+                raise EntryWindowUnavailable('ambiguous strategy bar has no confirmed minute')
+            raw = load_minutes(start, end)
+            children = checked_window(raw, start, end, 60)
+            if end == start + step:
+                _check_price_aggregation(row, children)
+            return [(child, 60) for child in children]
+        if step == 60:
+            if now < start + 60:
+                raise EntryWindowUnavailable('ambiguous exit minute still forming')
+            children = _seconds(load_seconds(start), start)
+            _check_price_aggregation(row, children)
+            return [(child, 1) for child in children]
+        if step == 1:
+            minute = start // 60 * 60
+            exact = _seconds(load_seconds(minute), minute)[start - minute]
+            _check_price_aggregation(row, [exact])
+            prints = _trades(load_second_trades(start), start, exact)
+            return [((time / 1000, price, price, price, price, size, None), 0)
+                    for time, _, price, size in prints]
+        raise EntryWindowUnavailable('a single trade cannot touch both barriers')
+
+    outcome, _ = replay(parent, width, reached_tp1)
+    if outcome is None:
+        raise EntryWindowUnavailable('ambiguous exit has no terminal barrier')
+    return outcome
+
+
 def clip_native_entry_minute(frame,*,opened_at,direction,sl,tp1,tp2,now,
         load_seconds,load_second_trades):
     """Only load finer data if the partial entry minute touches a bracket.
