@@ -188,6 +188,13 @@ def _crypto_filter_results() -> str:
     ))
     if groups["btc_pullback_unknown"]:
         lines.append(f"Откат LONG · данных BTC недостаточно у {len(groups['btc_pullback_unknown'])} закрытий")
+    lines.extend((
+        format_filter_result("Пробой SHORT · BTC отскакивает на нисходящем рынке", "Проверка",
+                             groups["breakout_short_btc_rebound"]),
+        format_filter_result("Пробой SHORT · другие фазы BTC", "Проверка", groups["breakout_short_other_regime"]),
+    ))
+    if groups["breakout_short_unknown_regime"]:
+        lines.append(f"Пробой SHORT · фаза BTC не определена у {len(groups['breakout_short_unknown_regime'])} закрытий")
     return "\n".join(lines)
 
 

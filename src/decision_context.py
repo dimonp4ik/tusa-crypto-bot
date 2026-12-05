@@ -15,6 +15,7 @@ NUMERIC=frozenset('signal_bar_ts entry entry_time entry_reference_price entry_dr
     'breakout_level'.split())
 LABELS=frozenset('module family direction btc_regime utc_session reference_sample_kind market_sample_kind '
     'wick_shadow_profile'.split())
+BTC_REGIMES = frozenset(('bear', 'bear_rally', 'bull', 'bull_pullback'))
 
 
 def long_pullback_against_btc(direction: str, evidence: dict) -> bool | None:
@@ -22,11 +23,19 @@ def long_pullback_against_btc(direction: str, evidence: dict) -> bool | None:
     if direction != 'LONG' or evidence.get('family') != 'trend_pullback':
         return None
     regime, gap = evidence.get('btc_regime'), evidence.get('btc_fast_slow_atr')
-    if regime not in ('bear', 'bear_rally', 'bull', 'bull_pullback'):
+    if not isinstance(regime, str) or regime not in BTC_REGIMES:
         return None
     if type(gap) not in (int, float) or not math.isfinite(gap):
         return None
     return regime == 'bear' and gap <= -1.0
+
+
+def short_breakout_during_btc_rebound(direction: str, evidence: dict) -> bool | None:
+    regime = evidence.get('btc_regime')
+    if (direction == 'SHORT' and evidence.get('family') == 'breakout'
+            and isinstance(regime, str) and regime in BTC_REGIMES):
+        return regime == 'bear_rally'
+    return None
 
 
 def forming_entry_evidence(candles, observed_at):

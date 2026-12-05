@@ -21,7 +21,7 @@ import logging
 import sys
 import os
 from contextlib import contextmanager
-from src.decision_context import context_json, long_pullback_against_btc
+from src.decision_context import context_json, long_pullback_against_btc, short_breakout_during_btc_rebound
 
 _log = logging.getLogger(__name__)
 
@@ -1377,11 +1377,14 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
     families = {key: [] for key in (
         "breakout", "trend_pullback", "range_reversion", "unknown",
         "btc_pullback_kept", "btc_pullback_skipped", "btc_pullback_unknown",
+        "breakout_short_btc_rebound", "breakout_short_other_regime", "breakout_short_unknown_regime",
     )}
     btc_keys = {frozenset({True}): "btc_pullback_skipped", frozenset({False}): "btc_pullback_kept"}
+    breakout_keys = {frozenset({True}): "breakout_short_btc_rebound",
+                     frozenset({False}): "breakout_short_other_regime"}
     by_id = {}
     for row in rows:
-        _, labels, btc_flags = by_id.setdefault(row["id"], (row, set(), set()))
+        _, labels, btc_flags, breakout_flags = by_id.setdefault(row["id"], (row, set(), set(), set()))
         evidence = _profit_first_evidence(row["decision_context_json"])
         family = _profit_first_family(evidence)
         if family is not None:
@@ -1389,7 +1392,10 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         against_btc = long_pullback_against_btc(row["direction"], evidence)
         if against_btc is not None:
             btc_flags.add(against_btc)
-    for signal, labels, btc_flags in by_id.values():
+        during_rebound = short_breakout_during_btc_rebound(row["direction"], evidence)
+        if during_rebound is not None:
+            breakout_flags.add(during_rebound)
+    for signal, labels, btc_flags, breakout_flags in by_id.values():
         key = next(iter(labels)) if len(labels) == 1 else "unknown"
         outcome = None
         try:
@@ -1406,6 +1412,9 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         families[key].append(trade)
         if key == "trend_pullback" and signal["direction"] == "LONG":
             families[btc_keys.get(frozenset(btc_flags), "btc_pullback_unknown")].append(trade)
+        if key == "breakout" and signal["direction"] == "SHORT":
+            group = breakout_keys.get(frozenset(breakout_flags), "breakout_short_unknown_regime")
+            families[group].append(trade)
     return families
 
 

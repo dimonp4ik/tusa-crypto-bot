@@ -133,3 +133,31 @@ def test_long_pullback_btc_audit_uses_only_consistent_entry_evidence(tmp_path, m
     assert results["btc_pullback_kept"] == [results["trend_pullback"][1]]
     assert results["btc_pullback_kept"][0][1] > 0
     assert results["btc_pullback_unknown"] == results["trend_pullback"][2:]
+
+
+def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_context(tmp_path, monkeypatch):
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    db.init_db()
+    now = time.time()
+    for status, realized in [("SL_HIT", -1), ("TP2_HIT", 2), ("EXPIRED", 0), ("SL_HIT", -1), ("TP2_HIT", 2)]:
+        _insert(path, status, realized, now - 120)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET direction='SHORT', sl=101 WHERE id <= 4")
+        for signal_id, phase in [(1, 'bear_rally'), (1, 'bear_rally'), (2, 'bear'),
+                                 (3, 'missing'), (4, 'bear_rally'), (4, 'bull'), (5, 'bear_rally')]:
+            context = db.context_json({'family': 'breakout', 'btc_regime': phase})
+            connection.execute(
+                "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+                "VALUES (?, 'TESTUSDT', ?, 'venue_shadow_profit_first_2r', ?, ?)",
+                (now - 120, 'SHORT' if signal_id <= 4 else 'LONG', signal_id, context),
+            )
+
+    results = db.get_profit_first_family_results(now - 86400, now=now)
+    assert len(results['breakout']) == 5
+    assert results['breakout_short_btc_rebound'] == [results['breakout'][0]]
+    assert results['breakout_short_other_regime'] == [results['breakout'][1]]
+    assert results['breakout_short_unknown_regime'] == results['breakout'][2:4]
+    assert results['breakout_short_btc_rebound'][0][1] < -1
+    assert results['breakout_short_other_regime'][0][1] > 0
