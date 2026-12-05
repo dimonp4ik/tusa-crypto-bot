@@ -85,6 +85,28 @@ def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
     assert "Сверка с моделью · сделок 1 · в плюс по модели 1, на OKX 0" in result
 
 
+def test_breakout_report_separates_verified_long_and_short_on_the_shared_account():
+    long = position(0, pnl_value="-1.10")
+    short = dict(position(1, pnl_value="2.30"), direction="short")
+    other = position(2, pnl_value="20")
+    shorts = lifecycle(short, "short", 200)
+    for fill in shorts:
+        opening = fill["subType"] == "3"
+        fill.update(subType="4" if opening else "6", side="sell" if opening else "buy")
+    fills = lifecycle(long, "long", 300) + shorts + lifecycle(other, "external", 100)
+    registered = {"long": (INSTRUMENT, "LONG", "breakout"), "short": (INSTRUMENT, "SHORT", "breakout")}
+    report = pnl.reconcile(lambda path, _: (True, [long, short, other] if path == pnl._HISTORY else fills),
+                           registered, now_ms=NOW)
+    assert report["account"] == {"USDC": Decimal("21.20")}
+    assert report["bot"] == {"USDC": Decimal("1.20")}
+    by_side = report["by_filter"]["breakout"]["by_side"]
+    assert by_side["LONG"] == dict(count=1, wins=0, net={"USDC": Decimal("-1.10")})
+    assert by_side["SHORT"] == dict(count=1, wins=1, net={"USDC": Decimal("2.30")})
+    result = pnl.format_closed_pnl(report)
+    assert "LONG · -1.1000 USDC · в плюс 0/1" in result
+    assert "SHORT · +2.3000 USDC · в плюс 1/1" in result
+
+
 def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tmp_path, monkeypatch):
     path = str(tmp_path / "pnl.db")
     monkeypatch.setattr(db, "DB_PATH", path)

@@ -204,6 +204,12 @@ def reconcile(request, registered, *, now_ms):
             subgroup["count"] += 1
             subgroup["wins"] += value > 0
             subgroup["net"][currency] += value
+            if key == "breakout":
+                sided = subgroup.setdefault("by_side", {}).setdefault(
+                    identity[1], dict(count=0, wins=0, net=defaultdict(Decimal)))
+                sided["count"] += 1
+                sided["wins"] += value > 0
+                sided["net"][currency] += value
             if len(identity) > 4 and identity[4] is not None:
                 model_gain = identity[4] > 0
                 subgroup["compared"] += 1
@@ -243,6 +249,9 @@ def format_closed_pnl(report):
                 continue
             detail = (f"{label} · {amounts(group['net'])} · позиций {group['count']}"
                       f" · в плюс {group['wins']}/{group['count']}")
+            for side, actual in sorted(group.get("by_side", {}).items()):
+                detail += (f"\n{side} · {amounts(actual['net'])}"
+                           f" · в плюс {actual['wins']}/{actual['count']}")
             if group["compared"]:
                 detail += (f"\nСверка с моделью · сделок {group['compared']} · в плюс по модели {group['model_wins']}, "
                            f"на OKX {group['actual_wins']}. В плюсе по модели и в минусе на OKX "

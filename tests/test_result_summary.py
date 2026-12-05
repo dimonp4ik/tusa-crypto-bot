@@ -156,6 +156,8 @@ def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_c
 
     results = db.get_profit_first_family_results(now - 86400, now=now)
     assert len(results['breakout']) == 5
+    assert results['breakout_short'] == results['breakout'][:4]
+    assert results['breakout_long'] == results['breakout'][4:]
     assert results['breakout_short_btc_rebound'] == [results['breakout'][0]]
     assert results['breakout_short_other_regime'] == [results['breakout'][1]]
     assert results['breakout_short_unknown_regime'] == results['breakout'][2:4]

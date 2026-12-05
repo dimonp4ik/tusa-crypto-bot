@@ -1386,6 +1386,7 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         ).fetchall()
     families = {key: [] for key in (
         "breakout", "trend_pullback", "range_reversion", "unknown",
+        "breakout_long", "breakout_short",
         "btc_pullback_kept", "btc_pullback_skipped", "btc_pullback_unknown",
         "breakout_short_btc_rebound", "breakout_short_other_regime", "breakout_short_unknown_regime",
     )}
@@ -1420,6 +1421,8 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
             pass
         trade = (signal["status"], outcome)
         families[key].append(trade)
+        if key == "breakout" and signal["direction"] in ("LONG", "SHORT"):
+            families["breakout_" + signal["direction"].lower()].append(trade)
         if key == "trend_pullback" and signal["direction"] == "LONG":
             families[btc_keys.get(frozenset(btc_flags), "btc_pullback_unknown")].append(trade)
         if key == "breakout" and signal["direction"] == "SHORT":
