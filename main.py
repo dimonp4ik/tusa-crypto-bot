@@ -197,6 +197,16 @@ def _crypto_filter_results() -> str:
                              groups["breakout_short_btc_rebound"]),
         format_filter_result("Пробой SHORT · другие фазы BTC", "Проверка", groups["breakout_short_other_regime"]),
     ))
+    if groups["breakout_short_btc_rebound"]:
+        lines.extend((
+            format_filter_result("↳ Из них отскок BTC ≥ 1 ATR", "Проверка",
+                                 groups["breakout_short_btc_strong_rebound"]),
+            format_filter_result("↳ Из них отскок BTC < 1 ATR", "Проверка",
+                                 groups["breakout_short_btc_small_rebound"]),
+        ))
+        missing = len(groups["breakout_short_unknown_rebound_size"])
+        if missing:
+            lines.append(f"↳ Величина отскока неизвестна у {missing} закрытий")
     if groups["breakout_short_unknown_regime"]:
         lines.append(f"Пробой SHORT · фаза BTC не определена у {len(groups['breakout_short_unknown_regime'])} закрытий")
     return "\n".join(lines)

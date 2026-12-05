@@ -163,3 +163,31 @@ def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_c
     assert results['breakout_short_unknown_regime'] == results['breakout'][2:4]
     assert results['breakout_short_btc_rebound'][0][1] < -1
     assert results['breakout_short_other_regime'][0][1] > 0
+
+
+def test_short_breakout_rebound_size_requires_consistent_numeric_evidence(tmp_path, monkeypatch):
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    db.init_db()
+    now = time.time()
+    for rr in (-1, 2, 0, -1, 2):
+        _insert(path, "SL_HIT" if rr < 0 else "TP2_HIT", rr, now - 120)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET direction='SHORT', sl=101")
+        for signal_id, phase, move in [
+            (1, "bear_rally", 1.), (1, "bear_rally", 2.), (2, "bear_rally", .99),
+            (3, "bear_rally", None), (4, "bear_rally", 1.2), (4, "bear_rally", .8), (5, "bull", 1.5),
+        ]:
+            context = db.context_json(dict(family="breakout", btc_regime=phase, btc_return20_atr=move))
+            connection.execute(
+                "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+                "VALUES (?, 'TESTUSDT', 'SHORT', 'venue_shadow_profit_first_2r', ?, ?)",
+                (now - 120, signal_id, context),
+            )
+    groups = db.get_profit_first_family_results(now - 86400, now=now)
+    rebound = groups['breakout_short_btc_rebound']
+    assert len(rebound) == 4
+    assert groups['breakout_short_btc_strong_rebound'] == rebound[:1]
+    assert groups['breakout_short_btc_small_rebound'] == rebound[1:2]
+    assert groups['breakout_short_unknown_rebound_size'] == rebound[2:]

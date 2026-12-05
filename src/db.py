@@ -1389,13 +1389,17 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         "breakout_long", "breakout_short",
         "btc_pullback_kept", "btc_pullback_skipped", "btc_pullback_unknown",
         "breakout_short_btc_rebound", "breakout_short_other_regime", "breakout_short_unknown_regime",
+        "breakout_short_btc_strong_rebound", "breakout_short_btc_small_rebound", "breakout_short_unknown_rebound_size",
     )}
     btc_keys = {frozenset({True}): "btc_pullback_skipped", frozenset({False}): "btc_pullback_kept"}
     breakout_keys = {frozenset({True}): "breakout_short_btc_rebound",
                      frozenset({False}): "breakout_short_other_regime"}
+    rebound_size_keys = {frozenset({True}): "breakout_short_btc_strong_rebound",
+                         frozenset({False}): "breakout_short_btc_small_rebound"}
     by_id = {}
     for row in rows:
-        _, labels, btc_flags, breakout_flags = by_id.setdefault(row["id"], (row, set(), set(), set()))
+        _, labels, btc_flags, breakout_flags, rebound_sizes = by_id.setdefault(
+            row["id"], (row, set(), set(), set(), set()))
         evidence = _profit_first_evidence(row["decision_context_json"])
         family = _profit_first_family(evidence)
         if family is not None:
@@ -1406,7 +1410,11 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         during_rebound = short_breakout_during_btc_rebound(row["direction"], evidence)
         if during_rebound is not None:
             breakout_flags.add(during_rebound)
-    for signal, labels, btc_flags, breakout_flags in by_id.values():
+        if during_rebound:
+            change = evidence.get("btc_return20_atr")
+            if type(change) in (int, float) and math.isfinite(change):
+                rebound_sizes.add(change >= 1.)
+    for signal, labels, btc_flags, breakout_flags, rebound_sizes in by_id.values():
         key = next(iter(labels)) if len(labels) == 1 else "unknown"
         outcome = None
         try:
@@ -1428,6 +1436,9 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         if key == "breakout" and signal["direction"] == "SHORT":
             group = breakout_keys.get(frozenset(breakout_flags), "breakout_short_unknown_regime")
             families[group].append(trade)
+            if group == "breakout_short_btc_rebound":
+                size = rebound_size_keys.get(frozenset(rebound_sizes), "breakout_short_unknown_rebound_size")
+                families[size].append(trade)
     return families
 
 
