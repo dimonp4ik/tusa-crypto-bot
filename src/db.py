@@ -2825,11 +2825,12 @@ def at_get(user_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def at_entry_order_identities(user_id: int, *, include_tp1: bool = False) -> dict:
+def at_entry_order_identities(user_id: int, *, include_tp1: bool = False, include_model: bool = False) -> dict:
     """Return submitted client IDs and verified local family labels for this user."""
     with _conn() as c:
         rows = c.execute("""
             SELECT p.client_order_id, p.inst_id, p.direction, q.decision_context_json,
+                   s.status, s.realized_r, s.entry_price, s.sl, s.closed_at,
                    CASE WHEN p.tp1_skipped_minimum = 1 AND COALESCE(p.tp1_algo_id, '') = ''
                          AND COALESCE(p.tp1_sz, 0) = 0 THEN s.tp1_hit_at END AS tp1_without_order_at
             FROM autotrade_positions p
@@ -2842,20 +2843,44 @@ def at_entry_order_identities(user_id: int, *, include_tp1: bool = False) -> dic
         """, (user_id,)).fetchall()
     orders = {}
     tp1_marks = {}
+    model_outcomes = {}
+    now = time_mod.time()
     for row in rows:
         key = row["client_order_id"]
         _, _, families = orders.setdefault(key, (row["inst_id"], row["direction"], set()))
         family = _profit_first_family(_profit_first_evidence(row["decision_context_json"]))
         if family is not None:
             families.add(family)
-        if include_tp1:
+        if include_tp1 or include_model:
             tp1_marks.setdefault(key, set()).add(row["tp1_without_order_at"])
+        if include_model:
+            net_r = _at_closed_signal_net_r(row, now)
+            model_outcomes.setdefault(key, set()).add(net_r)
     result = {key: (inst, direction, next(iter(families)) if len(families) == 1 else None)
               for key, (inst, direction, families) in orders.items()}
-    if include_tp1:
-        return {key: (*identity, next(iter(tp1_marks[key])) if len(tp1_marks[key]) == 1 else None)
-                for key, identity in result.items()}
+    if include_tp1 or include_model:
+        result = {key: (*identity, next(iter(tp1_marks[key])) if len(tp1_marks[key]) == 1 else None)
+                  for key, identity in result.items()}
+    if include_model:
+        result = {key: (*identity, next(iter(model_outcomes[key])) if len(model_outcomes[key]) == 1 else None)
+                  for key, identity in result.items()}
     return result
+
+
+def _at_closed_signal_net_r(row, now: float) -> float | None:
+    """Use only measured model outcomes with a valid original bracket."""
+    if row['status'] not in FINAL_STATUSES or row['realized_r'] is None:
+        return None
+    try:
+        entry, stop, closed = float(row['entry_price']), float(row['sl']), float(row['closed_at'])
+    except (TypeError, ValueError):
+        return None
+    direction = row['direction']
+    if not (0 < closed <= now and (direction == 'LONG' and 0 < stop < entry
+                                   or direction == 'SHORT' and 0 < entry < stop)):
+        return None
+    net_r = _row_net_r(row)
+    return net_r if net_r is not None and math.isfinite(net_r) else None
 
 
 def at_all_allowed() -> list:

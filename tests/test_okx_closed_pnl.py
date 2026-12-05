@@ -68,7 +68,7 @@ def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
     peer = position(2, pnl_value="10")
     rows = [known, legacy, peer]
     fills = lifecycle(known, "known", 300) + lifecycle(legacy, "legacy", 200) + lifecycle(peer, "peer", 100)
-    identities = {"known": (INSTRUMENT, "LONG", "trend_pullback"),
+    identities = {"known": (INSTRUMENT, "LONG", "trend_pullback", None, .8),
                   "legacy": (INSTRUMENT, "LONG", None)}
     report = pnl.reconcile(lambda path, _: (True, rows if path == pnl._HISTORY else fills),
                            identities, now_ms=NOW)
@@ -76,9 +76,13 @@ def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
     assert report["bot"] == {"USDC": Decimal("-0.45")}
     assert report["by_filter"]["trend_pullback"]["net"] == {"USDC": Decimal("-1.25")}
     assert report["by_filter"][None]["count"] == 1
+    assert report["by_filter"][None]["compared"] == 0
+    assert report["by_filter"]["trend_pullback"]["model_wins_actual_losses"] == 1
     result = pnl.format_closed_pnl(report)
     assert "Откат по тренду · -1.2500 USDC · позиций 1" in result
     assert "Фильтр не определён · +0.8000 USDC · позиций 1" in result
+    assert "в плюс 1/1" in result
+    assert "Сверка с моделью · сделок 1 · в плюс по модели 1, на OKX 0" in result
 
 
 def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tmp_path, monkeypatch):
@@ -86,6 +90,10 @@ def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tm
     monkeypatch.setattr(db, "DB_PATH", path)
     db.init_db()
     with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO signals (symbol,direction,entry_price,tp1,tp2,sl,opened_at,status,closed_at,realized_r) "
+            "VALUES ('LINKUSDT','LONG',100,102,102,99,100,'TP2_HIT',200,1)"
+        )
         connection.executemany(
             "INSERT INTO autotrade_positions (signal_id, user_id, inst_id, direction, sz, opened_at, "
             "client_order_id, entry_submit_started_at) VALUES (?, ?, ?, 'LONG', 1, 100, ?, ?)",
@@ -101,6 +109,11 @@ def test_entry_identity_uses_this_users_submitted_orders_and_consensus_family(tm
     assert db.at_entry_order_identities(20) == {
         "local": (INSTRUMENT, "LONG", "breakout"), "conflict": (INSTRUMENT, "LONG", None),
     }
+    compared = db.at_entry_order_identities(20, include_model=True)
+    assert compared["local"][-1] > 0 and compared["conflict"][-1] is None
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET realized_r = NULL")
+    assert db.at_entry_order_identities(20, include_model=True)["local"][-1] is None
 
 
 def test_real_result_for_minimum_tp1_uses_only_owned_positions_marked_while_open():
