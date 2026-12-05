@@ -17,6 +17,18 @@ LABELS=frozenset('module family direction btc_regime utc_session reference_sampl
     'wick_shadow_profile'.split())
 
 
+def long_pullback_against_btc(direction: str, evidence: dict) -> bool | None:
+    """Classify a long pullback using the BTC snapshot available at signal time."""
+    if direction != 'LONG' or evidence.get('family') != 'trend_pullback':
+        return None
+    regime, gap = evidence.get('btc_regime'), evidence.get('btc_fast_slow_atr')
+    if regime not in ('bear', 'bear_rally', 'bull', 'bull_pullback'):
+        return None
+    if type(gap) not in (int, float) or not math.isfinite(gap):
+        return None
+    return regime == 'bear' and gap <= -1.0
+
+
 def forming_entry_evidence(candles, observed_at):
     """Capture a forming 15m sample with its local receipt time."""
     try:

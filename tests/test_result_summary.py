@@ -102,3 +102,34 @@ def test_family_results_count_each_linked_signal_once_and_require_measured_r(tmp
     assert results["range_reversion"] == []
     assert "без оценки 1" in format_filter_result("Откат", "LIVE", results["trend_pullback"])
     assert "стопы 1" in format_filter_result("?", "—", results["unknown"])
+
+
+def test_long_pullback_btc_audit_uses_only_consistent_entry_evidence(tmp_path, monkeypatch):
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    db.init_db()
+    now = time.time()
+    for status, realized in [("SL_HIT", -1), ("TP2_HIT", 2), ("EXPIRED", 0), ("SL_HIT", -1)]:
+        _insert(path, status, realized, now - 120)
+    with sqlite3.connect(path) as connection:
+        for signal_id, regime, gap in [
+            (1, "bear", -1.0), (1, "bear", -1.1),
+            (2, "bear_rally", -1.5), (3, "bear", None),
+            (4, "bear", -1.2), (4, "bear", -.9),
+        ]:
+            context = db.context_json({
+                "family": "trend_pullback", "btc_regime": regime, "btc_fast_slow_atr": gap,
+            })
+            connection.execute(
+                "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+                "VALUES (?, 'TESTUSDT', 'LONG', 'venue_shadow_profit_first_2r', ?, ?)",
+                (now - 120, signal_id, context),
+            )
+
+    results = db.get_profit_first_family_results(now - 86400, now=now)
+    assert results["btc_pullback_skipped"] == [results["trend_pullback"][0]]
+    assert results["btc_pullback_skipped"][0][1] < -1
+    assert results["btc_pullback_kept"] == [results["trend_pullback"][1]]
+    assert results["btc_pullback_kept"][0][1] > 0
+    assert results["btc_pullback_unknown"] == results["trend_pullback"][2:]

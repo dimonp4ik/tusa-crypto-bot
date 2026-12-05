@@ -48,6 +48,7 @@ from src.binance_client import (
 from src.filter_variants import VARIANTS
 from src.crypto_venue_router import ROBUST_SYMBOLS, prequalified_2r_shadow_setups
 from src.crypto_wick_shadow import countertrend_wick_evidence
+from src.decision_context import long_pullback_against_btc
 from src.db import LOSS_PAUSE_RESEARCH_SOURCE, loss_pause_research_summary
 from src.crypto_profit_first_material_shadow_router import (
     REQUIRED_BTC_HISTORY_BARS, REQUIRED_SYMBOL_HISTORY_BARS,
@@ -180,6 +181,13 @@ def _crypto_filter_results() -> str:
         lines.append(format_filter_result(label, "LIVE" if enabled else "PAPER", groups[family]))
     if groups["unknown"]:
         lines.append(format_filter_result("Фильтр не определён", "—", groups["unknown"]))
+    lines.extend((
+        format_filter_result("Откат LONG · вход был бы отменён при слабом BTC", "Проверка",
+                             groups["btc_pullback_skipped"]),
+        format_filter_result("Откат LONG · вход сохранился бы", "Проверка", groups["btc_pullback_kept"]),
+    ))
+    if groups["btc_pullback_unknown"]:
+        lines.append(f"Откат LONG · данных BTC недостаточно у {len(groups['btc_pullback_unknown'])} закрытий")
     return "\n".join(lines)
 
 
@@ -4706,16 +4714,12 @@ def _publish_venue_candidates(
                 else:
                     autotrader.open_positions_for_signal(signal)
                     context = analysis.get("_decision_context") or {}
-                    trend = context.get("btc_fast_slow_atr")
-                    if (analysis.get("_profit_first_material_shadow")
-                            and context.get("family") == "trend_pullback"
-                            and direction == "LONG"
-                            and isinstance(trend, (int, float)) and math.isfinite(trend)):
-                        regime = context.get("btc_regime")
+                    against_btc = long_pullback_against_btc(direction, context)
+                    if analysis.get("_profit_first_material_shadow") and against_btc is not None:
                         log.info("crypto pullback direction audit signal=%s symbol=%s "
                                  "regime=%s btc_fast_slow_atr=%.4f would_skip=%s",
-                                 signal_id, analysis["symbol"], regime, trend,
-                                 regime == "bear" and trend <= -1.)
+                                 signal_id, analysis["symbol"], context["btc_regime"],
+                                 context["btc_fast_slow_atr"], against_btc)
         published += 1
         recent_hour_count += 1
         direction_counts[direction] = direction_counts.get(direction, 0) + 1

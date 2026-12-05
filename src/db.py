@@ -21,7 +21,7 @@ import logging
 import sys
 import os
 from contextlib import contextmanager
-from src.decision_context import context_json
+from src.decision_context import context_json, long_pullback_against_btc
 
 _log = logging.getLogger(__name__)
 
@@ -1345,11 +1345,16 @@ def _row_net_r(row):
         return None
 
 
-def _profit_first_family(context: str | None) -> str | None:
+def _profit_first_evidence(context: str | None) -> dict:
     try:
-        family = json.loads(context)["decision_evidence"]["family"]
+        evidence = json.loads(context)["decision_evidence"]
     except (KeyError, TypeError, ValueError):
-        return None
+        return {}
+    return evidence if isinstance(evidence, dict) else {}
+
+
+def _profit_first_family(evidence: dict) -> str | None:
+    family = evidence.get("family")
     return family if family in ("breakout", "trend_pullback", "range_reversion") else None
 
 
@@ -1369,14 +1374,22 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
             ORDER BY s.id
             """, (max(since_ts, LIVE_HIST_EPOCH_TS or 0.0), now, *FINAL_STATUSES),
         ).fetchall()
-    families = {key: [] for key in ("breakout", "trend_pullback", "range_reversion", "unknown")}
+    families = {key: [] for key in (
+        "breakout", "trend_pullback", "range_reversion", "unknown",
+        "btc_pullback_kept", "btc_pullback_skipped", "btc_pullback_unknown",
+    )}
+    btc_keys = {frozenset({True}): "btc_pullback_skipped", frozenset({False}): "btc_pullback_kept"}
     by_id = {}
     for row in rows:
-        _, labels = by_id.setdefault(row["id"], (row, set()))
-        family = _profit_first_family(row["decision_context_json"])
+        _, labels, btc_flags = by_id.setdefault(row["id"], (row, set(), set()))
+        evidence = _profit_first_evidence(row["decision_context_json"])
+        family = _profit_first_family(evidence)
         if family is not None:
             labels.add(family)
-    for signal, labels in by_id.values():
+        against_btc = long_pullback_against_btc(row["direction"], evidence)
+        if against_btc is not None:
+            btc_flags.add(against_btc)
+    for signal, labels, btc_flags in by_id.values():
         key = next(iter(labels)) if len(labels) == 1 else "unknown"
         outcome = None
         try:
@@ -1389,7 +1402,10 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
                     outcome = net
         except (TypeError, ValueError):
             pass
-        families[key].append((signal["status"], outcome))
+        trade = (signal["status"], outcome)
+        families[key].append(trade)
+        if key == "trend_pullback" and signal["direction"] == "LONG":
+            families[btc_keys.get(frozenset(btc_flags), "btc_pullback_unknown")].append(trade)
     return families
 
 
@@ -2820,7 +2836,7 @@ def at_entry_order_identities(user_id: int, *, include_tp1: bool = False) -> dic
     for row in rows:
         key = row["client_order_id"]
         _, _, families = orders.setdefault(key, (row["inst_id"], row["direction"], set()))
-        family = _profit_first_family(row["decision_context_json"])
+        family = _profit_first_family(_profit_first_evidence(row["decision_context_json"]))
         if family is not None:
             families.add(family)
         if include_tp1:
