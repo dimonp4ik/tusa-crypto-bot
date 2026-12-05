@@ -167,6 +167,24 @@ def get_last_price(inst_id: str) -> float | None:
         return None
 
 
+def get_latest_public_fill(inst_id: str) -> tuple[float, float] | None:
+    """Return the last traded price and exchange timestamp in seconds."""
+    try:
+        response = requests.get(_base_url() + "/api/v5/market/trades",
+                                params={"instId": inst_id, "limit": 1}, timeout=3)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or result.get("code") != "0":
+            return None
+        row, = result["data"]
+        price, stamp = float(row["px"]), int(row["ts"]) / 1000
+        if row["instId"] == inst_id and math.isfinite(price) and price > 0 and stamp > 0:
+            return price, stamp
+    except (requests.RequestException, TypeError, ValueError, OverflowError, KeyError):
+        return None
+    return None
+
+
 def round_to_tick(px: float, tick: float) -> float:
     if tick <= 0:
         return px

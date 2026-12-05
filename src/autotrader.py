@@ -54,7 +54,7 @@ from src.db import (
     at_open_positions_for_signal, at_update_position_sl, at_record_market_close_attempt,
     at_has_open_position,
     at_close_position, at_all_open_positions, at_reduce_position_sz,
-    get_signal_by_id,
+    get_signal_by_id, get_profit_first_signal_family,
     set_signal_size_mult,
     record_signal_execution_book,
 )
@@ -65,9 +65,10 @@ from src.drawdown_recovery import (
 )
 from src import okx_trader as okx
 from src.shared_capacity_runtime import ReservationRefused, SharedCapacityRuntime
-from src.binance_client import get_xperp_instruments
+from src.binance_client import get_xperp_instruments, get_xperp_entry_minutes
 
 log = logging.getLogger(__name__)
+_fixed_runner_stop_lock = threading.Lock()
 
 _STATUS_RU = {
     "TP1_PARTIAL": "TP1 достигнут — остаток под защитой стопа",
@@ -1044,12 +1045,12 @@ def open_positions_for_signal(sig: dict) -> None:
     threading.Thread(target=_run, daemon=True, name=f"autotrade-{sig['id']}").start()
 
 
-def _amend_confirmed_stop(pos: dict, creds: dict, target: float, previous: float) -> None:
+def _amend_confirmed_stop(pos: dict, creds: dict, target: float, previous: float) -> float | None:
     instrument, algo_id = pos["inst_id"], pos["sl_algo_id"]
     ok, err = okx.amend_protection_sl(creds, instrument, algo_id, target)
     if not ok:
         log.warning("autotrade SL amend failed pos#%s: %s", pos["id"], err)
-        return
+        return None
     # OKX's acknowledgement does not report the active SL. Keep the prior
     # value until the live algo confirms this trigger or a tighter one.
     confirmed, active_stop = okx.get_live_protection_sl(creds, instrument, algo_id)
@@ -1057,8 +1058,9 @@ def _amend_confirmed_stop(pos: dict, creds: dict, target: float, previous: float
     if confirmed and sign * (active_stop - target) >= 0:
         if active_stop != previous:
             at_update_position_sl(pos["id"], active_stop)
-    else:
-        log.info("autotrade stop confirmation pending pos#%s", pos["id"])
+        return active_stop
+    log.info("autotrade stop confirmation pending pos#%s", pos["id"])
+    return None
 
 
 def update_trailing(sig: dict, stop_px: float) -> None:
@@ -1141,6 +1143,62 @@ def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> None:
     # The next reconciliation reads the actual trigger before updating local state.
 
 
+def _lock_unbanked_breakout_profit(pos: dict, sig: dict, creds: dict) -> None:
+    """Tighten a confirmed BE stop after a traded minute closes beyond +1R."""
+    if (pos.get("tp1_skipped_minimum") != 1 or pos.get("tp1_algo_id")
+            or pos.get("tp1_sz") or not pos.get("entry_order_avg_px")):
+        return
+    direction = pos["direction"]
+    if direction not in ("LONG", "SHORT") or sig["direction"] != direction:
+        return
+    sign = 1 if direction == "LONG" else -1
+    original_entry, original_sl = float(sig["entry_price"]), float(sig["sl"])
+    entry, previous = float(pos["entry_order_avg_px"]), float(pos.get("sl_px") or 0)
+    take_profit = float(sig["tp2"])
+    risk = sign * (original_entry - original_sl)
+    if not all(math.isfinite(x) and x > 0 for x in (entry, original_entry, original_sl, risk, previous, take_profit)):
+        return
+    inst = pos["inst_id"]
+    tick = float((okx.get_xperp_spec(inst) or {}).get("tickSz") or 0)
+    if not math.isfinite(tick) or tick <= 0:
+        return
+    breakeven = okx.round_to_tick(entry, tick)
+    target = okx.round_to_tick(entry + sign * .25 * risk, tick)
+    if not sign * breakeven <= sign * previous < sign * target < sign * take_profit:
+        return
+    if get_profit_first_signal_family(sig["id"]) != "breakout" or _inst_id_of(sig["symbol"]) != inst:
+        return
+    now = time.time()
+    close_at = int(now) // 60 * 60
+    observed_tp1 = float(sig.get("tp1_hit_at") or 0)
+    if not 0 < observed_tp1 < close_at:
+        return
+    try:
+        minute, = get_xperp_entry_minutes(sig["symbol"], close_at - 60, close_at)
+    except (ValueError, KeyError, TypeError, requests.RequestException):
+        return
+    if float(minute[5]) <= 0 or sign * float(minute[4]) < sign * entry + risk:
+        return
+    ok, active = okx.get_live_protection_sl(creds, inst, pos["sl_algo_id"])
+    if not ok or sign * active < sign * breakeven:
+        return
+    if sign * active >= sign * target:
+        at_update_position_sl(pos["id"], active)
+        return
+    last = okx.get_latest_public_fill(inst)
+    if last is None:
+        return
+    price, seen_at = last
+    now = time.time()
+    fresh_trade = close_at <= seen_at and -1 <= now - seen_at <= 5 and now < close_at + 60
+    open_bracket = sign * target < sign * price < sign * take_profit
+    if not (fresh_trade and open_bracket):
+        return
+    active = _amend_confirmed_stop(pos, creds, target, previous)
+    if active is not None:
+        log.info("Unbanked breakout stop confirmed pos#%s inst=%s trigger=%s", pos["id"], inst, active)
+
+
 def _close_tracked_position(pos: dict, creds: dict) -> tuple:
     entry_client_id = pos.get("client_order_id")
     if entry_client_id and pos.get("sl_algo_id"):
@@ -1215,7 +1273,8 @@ def mirror_transition(sig: dict, new_status: str, exit_px: float, *, notify=None
                     f"🤖 *{disp}*: {label} (~{okx.fmt_px_display(exit_px, _tick)}).")
             elif new_status == "TP1_PARTIAL":
                 try:
-                    _move_stop_to_breakeven(pos, sig, creds)
+                    with _fixed_runner_stop_lock:
+                        _move_stop_to_breakeven(pos, sig, creds)
                 except Exception as e:
                     log.warning(f"autotrade breakeven amend failed pos#{pos['id']}: {e}")
 
@@ -1336,7 +1395,9 @@ def poll_exchange_closes() -> None:
                 _sig = {"status": "UNPROTECTED_CLOSED"} if unprotected else get_signal_by_id(pos["signal_id"])
                 if (_sig and _sig.get("status") == "TP1_PARTIAL"
                         and _sig.get("strategy_runner_mode") == "fixed_be"):
-                    _move_stop_to_breakeven(pos, _sig, creds)
+                    with _fixed_runner_stop_lock:
+                        _move_stop_to_breakeven(pos, _sig, creds)
+                        _lock_unbanked_breakout_profit(pos, _sig, creds)
                 if not unprotected and (not _sig or _sig.get("status") not in _CLOSE_STATUSES):
                     _reconcile_partial_tp1(pos, size, creds)
                     continue   # still open on the exchange, nothing to do

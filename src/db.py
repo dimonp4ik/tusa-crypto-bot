@@ -1358,6 +1358,16 @@ def _profit_first_family(evidence: dict) -> str | None:
     return family if family in ("breakout", "trend_pullback", "range_reversion") else None
 
 
+def get_profit_first_signal_family(signal_id: int) -> str | None:
+    with _conn(timeout=2.0) as c:
+        rows = c.execute("""
+            SELECT decision_context_json FROM setup_log
+            WHERE signal_id = ? AND source = 'venue_shadow_profit_first_2r'
+        """, (signal_id,)).fetchall()
+    families = {_profit_first_family(_profit_first_evidence(r[0])) for r in rows}
+    return next(iter(families)) if len(families) == 1 else None
+
+
 def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
     """One result per signal with family attribution from its decision snapshot."""
     placeholders = ",".join("?" for _ in FINAL_STATUSES)
