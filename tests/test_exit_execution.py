@@ -1,3 +1,4 @@
+import json
 import time
 from unittest.mock import Mock, patch
 
@@ -170,6 +171,46 @@ def test_protected_close_counts_before_entry_receipt_but_unsent_intent_does_not(
     assert db.at_exit_fill_checks(now) == []
     assert 'сверено 0 из 1 закрытий · входов ждут сверки 1' in audit.cash_status(7, now)
     assert audit.cash_status(8, now) == ''
+
+
+def test_historical_tp1_cash_backfills_only_the_same_verified_fills(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'DB_PATH', str(tmp_path / 'tp1-receipt.sqlite3'))
+    db.init_db()
+    db.at_add_allowed(7, 1)
+    signal = db.log_signal(dict(symbol='TEST', direction='LONG', current_price=100.), 101., 102., 99.)
+    pos_id = db.at_create_entry_intent(signal, 7, 'TEST-X', 'LONG', 3., 100., 4., 99., 'entry1')
+    assert db.at_activate_entry_intent(pos_id, 3., 100., 4., 'main', 99., 'partial', 1., entry_filled_sz=3.)
+    db.at_close_position(pos_id, 'EXCHANGE_FLAT')
+    now = time.time()
+    closed = now - 12 * 86400
+    broker, children = broker_at(closed)
+    broker.get_order_by_client_id.return_value[1].update(fee='-0.15', feeCcy='USDC')
+    children['92']['fee'] = '-0.10'
+    children['93']['fee'] = '-0.05'
+    prior = audit.get_exit_receipt(position(closed), {}, broker, now)
+    del prior['tp1_net_usdc']
+    with db._conn() as conn:
+        conn.execute('''UPDATE autotrade_positions SET closed_at=?, entry_submit_started_at=?,
+                     entry_last_fill_ms=?, exit_receipt_json=?, exit_receipt_checked_at=? WHERE id=?''',
+                     (closed, closed-11, round((closed-10)*1000), json.dumps(prior), closed, pos_id))
+
+    def saved():
+        row, = db.at_exit_receipts_for_user(7, now - 30 * 86400)
+        return json.loads(row['exit_receipt_json'])
+
+    with (patch.object(audit, 'okx', broker),
+          patch('src.autotrader._creds_of', return_value={'opaque': 'connection'})):
+        children['93']['avgPx'] = '101.5'
+        audit.audit_exit_fills()
+        assert saved() == prior
+        assert db.at_exit_fill_checks(now + 60) == []
+        with db._conn() as conn:
+            conn.execute('UPDATE autotrade_positions SET exit_receipt_checked_at=? WHERE id=?', (closed, pos_id))
+        children['93']['avgPx'] = '101'
+        audit.audit_exit_fills()
+    expected = dict(prior, tp1_net_usdc=pytest.approx(.90))
+    assert saved() == expected
+    assert db.at_exit_fill_checks(now + 2 * 86400) == []
 
 
 @pytest.mark.parametrize("with_partial", [False, True])

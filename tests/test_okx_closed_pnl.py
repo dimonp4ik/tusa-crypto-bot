@@ -174,9 +174,12 @@ def test_real_tp1_counts_separate_fills_zero_and_unverified_receipts():
     execution = report['tp1_execution']
     assert (execution['placed'], execution['checked'], execution['filled']) == (3, 2, 1)
     assert execution['fraction_sum'] == Decimal('.25')
+    assert execution['filled_position_net'] == {'USDC': Decimal('1.25')}
+    assert execution['filled_position_losses'] == 0
     text = pnl.format_closed_pnl(report)
     assert 'выставлено для 3 позиций · сверено 2 · часть закрылась в 1 · без исполнения 1' in text
     assert '25.0%' in text and '+0.3100 USDC' in text
+    assert 'Итог этих позиций целиком — *+1.2500 USDC* · в минус 0/1' in text
 
 
 def test_tp1_evidence_is_persisted_at_activation_and_legacy_rows_are_unknown(tmp_path, monkeypatch):

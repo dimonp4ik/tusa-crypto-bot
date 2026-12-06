@@ -151,6 +151,14 @@ def audit_exit_fills():
             user = db.at_get(position['user_id'])
             creds = _creds_of(user) if user and user.get('allowed') else None
             receipt = get_exit_receipt(position, creds, okx, time.time()) if creds else None
+            if previous := position['receipt_for_tp1_backfill']:
+                stored = json.loads(previous)
+                same_fill = ('contracts', 'tp1_contracts', 'entry_px', 'tp1_exit_px',
+                             'last_exit_ms', 'pnl_usdc', 'pnl_after_fees_usdc')
+                amount = receipt.get('tp1_net_usdc') if receipt and all(
+                    key in stored and stored[key] == receipt.get(key) for key in same_fill) else None
+                db.at_backfill_tp1_net(position['id'], position['client_order_id'], time.time(), previous, amount)
+                continue
             saved = db.at_record_exit_fill_check(position['id'], position['client_order_id'], time.time(), receipt)
             if saved and receipt and (position['pending_receipt'] or 'pnl_after_fees_usdc' in receipt):
                 pnl = receipt['pnl_usdc']

@@ -208,7 +208,8 @@ def reconcile(request, registered, *, now_ms):
         filters = {}
         unbanked = dict(count=0, losses=0, net=defaultdict(Decimal))
         take_profit = dict(placed=0, checked=0, filled=0, fraction_sum=Decimal(0),
-                           cash=Decimal(0), cash_checked=0)
+                           cash=Decimal(0), cash_checked=0, filled_position_net=defaultdict(Decimal),
+                           filled_position_losses=0)
         matched = 0
         used = set()
         for row, life, value in possible:
@@ -234,6 +235,8 @@ def reconcile(request, registered, *, now_ms):
                     if evidence['fraction'] > 0:
                         take_profit['filled'] += 1
                         take_profit['fraction_sum'] += evidence['fraction']
+                        take_profit['filled_position_net'][currency] += value
+                        take_profit['filled_position_losses'] += value < 0
                         if evidence['cash'] is not None and currency == 'USDC':
                             take_profit['cash_checked'] += 1
                             take_profit['cash'] += evidence['cash']
@@ -310,6 +313,8 @@ def format_closed_pnl(report):
             if filled:
                 fraction = execution['fraction_sum'] / filled * 100
                 detail += f" Средняя фактически закрытая доля по исполненным TP1 — {fraction:.1f}%."
+                detail += (f"\nИтог этих позиций целиком — *{amounts(execution['filled_position_net'])}*"
+                           f" · в минус {execution['filled_position_losses']}/{filled}.")
             if execution['cash_checked']:
                 detail += (f"\nРезультат только части TP1 после комиссий, до фандинга "
                            f"({execution['cash_checked']} из {filled}) — *{execution['cash']:+.4f} USDC*.")
