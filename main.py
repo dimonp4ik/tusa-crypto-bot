@@ -173,16 +173,19 @@ def _crypto_filter_results() -> str:
         log.exception("Crypto filter results unavailable")
         return "Статистика по фильтрам временно недоступна."
     live = DEPLOYMENT_MODE == "live" and AUTOTRADE_ENABLED
-    labels = {"breakout_long": "Пробой LONG", "breakout_short": "Пробой SHORT",
-              "trend_pullback": "Откат по тренду",
+    labels = {"breakout": "Пробой", "trend_pullback": "Откат по тренду",
               "range_reversion": "Возврат в диапазон"}
     lines = ["Фильтры за 30 дней · текущий режим и модель после затрат"]
     for family, label in labels.items():
         enabled = live and (family != "range_reversion" or CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED)
-        lines.append(format_filter_result(label, "LIVE" if enabled else "PAPER", groups[family]))
-    unassigned_breakouts = len(groups["breakout"]) - len(groups["breakout_long"]) - len(groups["breakout_short"])
-    if unassigned_breakouts:
-        lines.append(f"Пробой · направление не определено у {unassigned_breakouts} закрытий")
+        mode = "LIVE" if enabled else "PAPER"
+        assigned = 0
+        for side in ("LONG", "SHORT"):
+            trades = groups[f"{family}_{side.lower()}"]
+            lines.append(format_filter_result(f"{label} {side}", mode, trades))
+            assigned += len(trades)
+        if assigned < len(groups[family]):
+            lines.append(f"{label} · направление не определено у {len(groups[family]) - assigned} закрытий")
     if groups["unknown"]:
         lines.append(format_filter_result("Фильтр не определён", "—", groups["unknown"]))
     lines.extend((

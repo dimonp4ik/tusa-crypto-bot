@@ -98,6 +98,8 @@ def test_family_results_count_each_linked_signal_once_and_require_measured_r(tmp
     assert len(results["breakout"]) == 1
     assert results["breakout"][0][1] > 0
     assert results["trend_pullback"] == [("TP2_HIT", None)]
+    assert results["trend_pullback_long"] == results["trend_pullback"]
+    assert results["trend_pullback_short"] == []
     assert results["unknown"][0][0] == "SL_HIT"
     assert results["range_reversion"] == []
     assert "без оценки 1" in format_filter_result("Откат", "LIVE", results["trend_pullback"])
@@ -133,6 +135,32 @@ def test_long_pullback_btc_audit_uses_only_consistent_entry_evidence(tmp_path, m
     assert results["btc_pullback_kept"] == [results["trend_pullback"][1]]
     assert results["btc_pullback_kept"][0][1] > 0
     assert results["btc_pullback_unknown"] == results["trend_pullback"][2:]
+
+
+def test_range_reversion_short_has_its_own_paper_result(tmp_path, monkeypatch):
+    import main
+
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    monkeypatch.setattr(main, "DEPLOYMENT_MODE", "live")
+    monkeypatch.setattr(main, "AUTOTRADE_ENABLED", True)
+    monkeypatch.setattr(main, "CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED", False)
+    db.init_db()
+    now = time.time()
+    _insert(path, "SL_HIT", -1, now - 120)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET direction='SHORT', sl=101 WHERE id=1")
+        connection.execute(
+            "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+            "VALUES (?, 'TESTUSDT', 'SHORT', 'venue_shadow_profit_first_2r', 1, ?)",
+            (now - 100, db.context_json({'family': 'range_reversion'})),
+        )
+
+    report = main._crypto_filter_results()
+    assert "Возврат в диапазон LONG · PAPER · закрыто 0" in report
+    assert "Возврат в диапазон SHORT · PAPER · закрыто 1 · стопы 1" in report
+    assert "Откат по тренду LONG · LIVE · закрыто 0" in report
 
 
 def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_context(tmp_path, monkeypatch):
