@@ -807,26 +807,40 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIn("Расчётный вход", message)
         self.assertIn("Стратегия «Возврат в диапазон» сейчас проверяется без реальных сделок.", message)
 
-    def test_pullback_direction_audit_does_not_veto_live_entry(self):
-        for regime, trend, skip in (("bear", -1.01, True), ("bear", -.9, False),
-                                    ("bull_pullback", -2., False)):
-            with self.subTest(regime=regime, trend=trend):
+    def test_long_pullback_in_strong_btc_decline_publishes_paper_and_uses_quota(self):
+        for side, regime, trend, paper in (("LONG", "bear", -1., True), ("LONG", "bear", -.9, False),
+                                          ("LONG", "bull_pullback", -2., False),
+                                          ("SHORT", "bear", -2., False), ("LONG", "bear", None, False)):
+            with self.subTest(side=side, regime=regime, trend=trend):
                 candidate = {
-                    "symbol": "HYPEUSDT", "direction": "LONG", "_shadow_only": False,
+                    "symbol": "HYPEUSDT", "direction": side, "_shadow_only": False,
+                    "strategy_entry_bar_ts": 1800,
                     "_profit_first_material_shadow": True, "_signal_id": 81,
                     "_decision_context": {"family": "trend_pullback", "btc_regime": regime,
                                           "btc_fast_slow_atr": trend},
                 }
-                with patch.object(main, "get_recent_signals", return_value=[]), \
-                     patch.object(main, "send_signal", return_value=True), \
-                     patch.object(main, "mark_setup_sent"), patch.object(main, "_cache_signal"), \
-                     patch.object(main, "link_setup_to_signal"), \
+                with patch.object(main.time, "time", return_value=1810), \
+                     patch.object(main, "get_recent_signals", return_value=[{"opened_at": 1500}]), \
+                     patch("src.publication_book.publication_book", return_value=(False, None, 1810)) as book, \
+                     patch.object(main, "send_signal", return_value=True) as send, \
+                     patch.object(main, "mark_setup_sent"), patch.object(main, "mark_setup_blocked") as blocked, \
+                     patch.object(main, "_cache_signal"), patch.object(main, "link_setup_to_signal") as link, \
                      patch.object(main, "get_signal_by_id", return_value={"id": 81}), \
-                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions, \
-                     self.assertLogs(main.log, level="INFO") as logs:
-                    self.assertEqual(main._publish_venue_candidates([(candidate, 7)]), 1)
-                open_positions.assert_called_once_with({"id": 81})
-                self.assertIn(f"would_skip={skip}", logs.output[-1])
+                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions:
+                    result = main._publish_venue_candidates(
+                        [(candidate, 7), (dict(candidate, symbol="LINKUSDT"), 8)],
+                        instruments={"HYPE": "HYPE-X", "LINK": "LINK-X"})
+                self.assertEqual(result, 1)
+                book.assert_called_once()
+                blocked.assert_called_once_with(8, "hour_cap")
+                send.assert_called_once_with(candidate)
+                link.assert_called_once_with(7, 81)
+                self.assertEqual(candidate["_shadow_only"], paper)
+                self.assertEqual(candidate.get("_paper_reason"), "long_pullback_weak_btc" if paper else None)
+                if paper:
+                    open_positions.assert_not_called()
+                else:
+                    open_positions.assert_called_once_with({"id": 81})
 
     def test_scan_drops_stale_closed_bar_instead_of_entering_late(self):
         self.assertEqual(main._MAX_VENUE_ENTRY_DELAY_SEC, 180)

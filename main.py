@@ -159,6 +159,7 @@ def _execution_state_text() -> str:
         mode = "LIVE: реальные ордера доступны подключённым пользователям"
         if not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
             mode += " · Возврат в диапазон: PAPER"
+        mode += " · Покупка на откате при сильном снижении BTC: PAPER"
         return mode
     return "PAPER: биржевые ордера выключены"
 
@@ -182,16 +183,18 @@ def _crypto_filter_results() -> str:
         assigned = 0
         for side in ("LONG", "SHORT"):
             trades = groups[f"{family}_{side.lower()}"]
-            lines.append(format_filter_result(f"{label} {side}", mode, trades))
+            side_mode = "LIVE/PAPER" if enabled and family == "trend_pullback" and side == "LONG" else mode
+            lines.append(format_filter_result(f"{label} {side}", side_mode, trades))
             assigned += len(trades)
         if assigned < len(groups[family]):
             lines.append(f"{label} · направление не определено у {len(groups[family]) - assigned} закрытий")
     if groups["unknown"]:
         lines.append(format_filter_result("Фильтр не определён", "—", groups["unknown"]))
     lines.extend((
-        format_filter_result("Откат LONG · вход был бы отменён при слабом BTC", "Проверка",
+        format_filter_result("Откат LONG · BTC сильно снижается", "PAPER",
                              groups["btc_pullback_skipped"]),
-        format_filter_result("Откат LONG · вход сохранился бы", "Проверка", groups["btc_pullback_kept"]),
+        format_filter_result("Откат LONG · остальные фазы BTC", "LIVE" if live else "PAPER",
+                             groups["btc_pullback_kept"]),
     ))
     if groups["btc_pullback_unknown"]:
         lines.append(f"Откат LONG · данных BTC недостаточно у {len(groups['btc_pullback_unknown'])} закрытий")
@@ -4740,14 +4743,19 @@ def _publish_venue_candidates(
                 if reject_audit is not None:
                     reject_audit[reason] = reject_audit.get(reason, 0) + 1
                 continue
-        if (live_candidate and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED
-                and analysis.get("_profit_first_material_shadow")
-                and (analysis.get("_decision_context") or {}).get("family") == "range_reversion"):
+        if live_candidate and analysis.get("_profit_first_material_shadow"):
             # Apply after the normal market preflight so the same signals
             # still enter the signal ledger and consume the same scan quota.
-            analysis["_shadow_only"] = True
-            analysis["_paper_reason"] = "range_reversion"
-            log.info("Venue range reversion paper setup=%s symbol=%s", setup_id, analysis["symbol"])
+            context = analysis.get("_decision_context") or {}
+            paper_reason = None
+            if context.get("family") == "range_reversion" and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
+                paper_reason = "range_reversion"
+            elif long_pullback_against_btc(direction, context):
+                paper_reason = "long_pullback_weak_btc"
+            if paper_reason:
+                analysis["_shadow_only"] = True
+                analysis["_paper_reason"] = paper_reason
+                log.info("Venue paper setup=%s symbol=%s reason=%s", setup_id, analysis["symbol"], paper_reason)
         send_started = time.monotonic()
         sent = send_signal(analysis)
         if entry_bar and live_candidate:
@@ -4769,13 +4777,6 @@ def _publish_venue_candidates(
                     log.error("Live signal %s disappeared before autotrade", signal_id)
                 else:
                     autotrader.open_positions_for_signal(signal)
-                    context = analysis.get("_decision_context") or {}
-                    against_btc = long_pullback_against_btc(direction, context)
-                    if analysis.get("_profit_first_material_shadow") and against_btc is not None:
-                        log.info("crypto pullback direction audit signal=%s symbol=%s "
-                                 "regime=%s btc_fast_slow_atr=%.4f would_skip=%s",
-                                 signal_id, analysis["symbol"], context["btc_regime"],
-                                 context["btc_fast_slow_atr"], against_btc)
         published += 1
         recent_hour_count += 1
         direction_counts[direction] = direction_counts.get(direction, 0) + 1

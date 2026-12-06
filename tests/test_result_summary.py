@@ -160,7 +160,7 @@ def test_range_reversion_short_has_its_own_paper_result(tmp_path, monkeypatch):
     report = main._crypto_filter_results()
     assert "Возврат в диапазон LONG · PAPER · закрыто 0" in report
     assert "Возврат в диапазон SHORT · PAPER · закрыто 1 · стопы 1" in report
-    assert "Откат по тренду LONG · LIVE · закрыто 0" in report
+    assert "Откат по тренду LONG · LIVE/PAPER · закрыто 0" in report
 
 
 def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_context(tmp_path, monkeypatch):

@@ -277,11 +277,10 @@ def send_signal(analysis: dict) -> bool:
                 f"(+{tp2_move_pct:.2f}% цены · "
                 f"`{float(analysis.get('fixed_target_r') or 0):.2f}R`)\n"
             )
-        paper_note = (
-            "Стратегия «Возврат в диапазон» сейчас проверяется без реальных сделок."
-            if analysis.get("_paper_reason") == "range_reversion"
-            else "Сигнал отслеживается для проверки стратегии."
-        )
+        paper_note = {
+            "range_reversion": "Стратегия «Возврат в диапазон» сейчас проверяется без реальных сделок.",
+            "long_pullback_weak_btc": "BTC сильно снижается. Этот вход на покупку отслеживается в PAPER.",
+        }.get(analysis.get("_paper_reason"), "Сигнал отслеживается для проверки стратегии.")
         message = (
             "🧪 *ТЕНЕВОЙ СИГНАЛ — ОРДЕР НЕ ОТКРЫТ*\n"
             f"{arrow} — *{_disp_sym(analysis['symbol'])}*\n"
