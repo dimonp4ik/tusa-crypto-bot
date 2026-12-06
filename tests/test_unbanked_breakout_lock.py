@@ -89,10 +89,13 @@ def test_leaves_the_existing_stop_when_evidence_is_incomplete(blocked):
     amend.assert_not_called()
 
 
-def test_exchange_reconciliation_runs_the_lock_for_an_open_fixed_runner():
+@pytest.mark.parametrize("broker_status", ("active", "only_acknowledged"))
+def test_exchange_reconciliation_uses_confirmed_breakeven_in_the_same_poll(broker_status):
     pos, sig, _, _ = breakout_setup("LONG")
     pos.update(status="OPEN", user_id=10, signal_id=sig["id"])
     sig.update(status="TP1_PARTIAL", strategy_runner_mode="fixed_be")
+    target = pos["sl_px"]
+    pos['sl_px'] = sig['sl']
     creds = {"key": "fixture"}
     with ExitStack() as stack:
         stack.enter_context(patch.object(at, "AUTOTRADE_ENABLED", True))
@@ -101,8 +104,18 @@ def test_exchange_reconciliation_runs_the_lock_for_an_open_fixed_runner():
         stack.enter_context(patch.object(at, "_creds_of", return_value=creds))
         stack.enter_context(patch.object(at.okx, "get_position_size", return_value=(True, 1)))
         stack.enter_context(patch.object(at, "get_signal_by_id", return_value=sig))
-        breakeven = stack.enter_context(patch.object(at, "_move_stop_to_breakeven"))
+        stack.enter_context(patch.object(at.okx, "get_xperp_spec", return_value={"tickSz": .1}))
+        on_exchange = target if broker_status == 'active' else pos['sl_px']
+        stack.enter_context(patch.object(at.okx, "get_live_protection_sl", return_value=(True, on_exchange)))
+        amend = stack.enter_context(patch.object(at.okx, "amend_protection_sl", return_value=(True, [])))
+        persist = stack.enter_context(patch.object(at, "at_update_position_sl"))
         lock = stack.enter_context(patch.object(at, "_lock_unbanked_breakout_profit"))
         at.poll_exchange_closes()
-    breakeven.assert_called_once_with(pos, sig, creds)
-    lock.assert_called_once_with(pos, sig, creds)
+    if broker_status == 'active':
+        persist.assert_called_once_with(pos['id'], target)
+        amend.assert_not_called()
+        lock.assert_called_once_with(dict(pos, sl_px=target), sig, creds)
+    else:
+        persist.assert_not_called()
+        amend.assert_called_once_with(creds, pos['inst_id'], pos['sl_algo_id'], target)
+        lock.assert_called_once_with(pos, sig, creds)

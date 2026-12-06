@@ -1128,7 +1128,7 @@ def update_trailing(sig: dict, stop_px: float) -> None:
             log.warning(f"autotrade trailing failed pos#{pos['id']}: {e}")
 
 
-def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> None:
+def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> float | None:
     tick = (okx.get_xperp_spec(pos["inst_id"]) or {}).get("tickSz", 0)
     entry = pos.get("entry_order_avg_px") or pos.get("entry_px") or sig["entry_price"]
     target = okx.round_to_tick(float(entry), tick)
@@ -1157,13 +1157,14 @@ def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> None:
     if live >= target if pos["direction"] == "LONG" else live <= target:
         at_update_position_sl(pos["id"], live)
         record("confirmed")
-        return
+        return live
     ok, error = okx.amend_protection_sl(
         creds, pos["inst_id"], pos["sl_algo_id"], target)
     if not ok:
         log.warning("autotrade breakeven amend failed pos#%s: %s", pos["id"], error)
     record("acknowledged" if ok else "amend_failed")
     # The next reconciliation reads the actual trigger before updating local state.
+    return None
 
 
 def _lock_unbanked_breakout_profit(pos: dict, sig: dict, creds: dict) -> None:
@@ -1419,8 +1420,9 @@ def poll_exchange_closes() -> None:
                 if (_sig and _sig.get("status") == "TP1_PARTIAL"
                         and _sig.get("strategy_runner_mode") == "fixed_be"):
                     with _fixed_runner_stop_lock:
-                        _move_stop_to_breakeven(pos, _sig, creds)
-                        _lock_unbanked_breakout_profit(pos, _sig, creds)
+                        confirmed_stop = _move_stop_to_breakeven(pos, _sig, creds)
+                        current = pos if confirmed_stop is None else dict(pos, sl_px=confirmed_stop)
+                        _lock_unbanked_breakout_profit(current, _sig, creds)
                 if not unprotected and (not _sig or _sig.get("status") not in _CLOSE_STATUSES):
                     _reconcile_partial_tp1(pos, size, creds)
                     continue   # still open on the exchange, nothing to do
