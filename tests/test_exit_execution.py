@@ -60,6 +60,7 @@ def test_fee_totals_include_entry_partial_runner_and_rebate():
     receipt = audit.get_exit_receipt(position(now), {}, broker, now)
     assert receipt['trading_fee_usdc'] == pytest.approx(-.24)
     assert receipt['pnl_after_fees_usdc'] == pytest.approx(-1.24)
+    assert receipt['tp1_net_usdc'] == pytest.approx(.96)
 
 
 @pytest.mark.parametrize('override', [{'fee': 'NaN'}, {'fee': True}, {'feeCcy': 'USDT'}, {'fee': ''}])
@@ -74,6 +75,7 @@ def test_incomplete_entry_fee_retains_verified_gross_receipt(override):
     receipt = audit.get_exit_receipt(position(now), {}, broker, now)
     assert receipt['pnl_usdc'] == -1
     assert 'pnl_after_fees_usdc' not in receipt
+    assert 'tp1_net_usdc' not in receipt
 
 
 @pytest.mark.parametrize('override', [

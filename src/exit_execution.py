@@ -84,6 +84,7 @@ def get_exit_receipt(position, creds, broker, now):
     latest_ms = round(min(now, float(position['closed_at'])) * 1000) + 2000
     fills = {}
     fees = [order_fee_usdc(entry)]
+    tp1_fees = []
     for order_id in order_ids:
         ok, order = broker.get_order_by_exchange_id(creds, inst, order_id, **deadline)
         receipt = confirmed_close_fill(order, position, order_id, entry_ms=entry_ms, latest_ms=latest_ms) if ok else None
@@ -91,7 +92,10 @@ def get_exit_receipt(position, creds, broker, now):
             return None
         fills[order_id] = receipt
         if receipt[0] > 0:
-            fees.append(order_fee_usdc(order))
+            fee = order_fee_usdc(order)
+            fees.append(fee)
+            if order_id in tp1_ids:
+                tp1_fees.append(fee)
     market_fills = {}
     if not math.isclose(math.fsum(receipt[0] for receipt in fills.values()), entry_size, rel_tol=1e-9):
         for close_id in position.get('market_close_client_ids', ()):
@@ -128,6 +132,9 @@ def get_exit_receipt(position, creds, broker, now):
     result = dict(entry_px=entry_price, exit_px=exit_price, contracts=closed_size,
                   tp1_contracts=tp1_size, tp1_exit_px=tp1_exit_price, runner_exit_px=runner_exit_price,
                   pnl_usdc=pnl, last_exit_ms=max(receipt[3] for receipt in fills.values()))
+    if tp1_size > 0 and fees[0] is not None and all(fee is not None for fee in tp1_fees):
+        tp1_pnl = math.fsum(fills[order_id][2] for order_id in tp1_ids)
+        result['tp1_net_usdc'] = math.fsum((tp1_pnl, *tp1_fees, fees[0] * tp1_size / entry_size))
     if market_fills:
         result['bot_close_contracts'] = math.fsum(receipt[0] for receipt in market_fills.values())
     if all(fee is not None for fee in fees):

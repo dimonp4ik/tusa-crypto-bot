@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
+import json
 import logging
 import re
 import threading
@@ -126,6 +127,31 @@ def _owned_entry(row, lifetime, fills, registered):
     return None
 
 
+def _verified_tp1(identity, position, opened, closed):
+    """Use a receipt for the exact owned position, with a matching full size and time."""
+    if len(identity) <= 5 or not identity[5] or not identity[5][0]:
+        return None
+    _, planned, payload = identity[5]
+    if not payload:
+        return {}
+    try:
+        receipt = json.loads(payload)
+        size = _number(receipt['contracts'])
+        filled = _number(receipt['tp1_contracts'])
+        plan = _number(planned)
+        confirmed_size = _number(position['closeTotalPos'])
+        last_exit = int(receipt['last_exit_ms'])
+        tolerance = size * Decimal('1e-9')
+        if (size <= 0 or abs(size - confirmed_size) > tolerance
+                or not (0 <= filled <= plan + tolerance and 0 < plan <= size + tolerance)
+                or not opened <= last_exit <= closed + _TOLERANCE_MS):
+            return {}
+        return dict(fraction=min(filled, size) / size, cash=_number(receipt['tp1_net_usdc'])
+                    if 'tp1_net_usdc' in receipt and filled > 0 else None)
+    except (InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+        return {}
+
+
 def reconcile(request, registered, *, now_ms):
     """Read the last 30 days. Ambiguous lifetimes never enter the per-bot sum."""
     since = now_ms - 30 * _DAY_MS
@@ -181,6 +207,8 @@ def reconcile(request, registered, *, now_ms):
         bot = defaultdict(Decimal)
         filters = {}
         unbanked = dict(count=0, losses=0, net=defaultdict(Decimal))
+        take_profit = dict(placed=0, checked=0, filled=0, fraction_sum=Decimal(0),
+                           cash=Decimal(0), cash_checked=0)
         matched = 0
         used = set()
         for row, life, value in possible:
@@ -198,6 +226,17 @@ def reconcile(request, registered, *, now_ms):
             matched += 1
             bot[currency] += value
             identity = registered[entry_id]
+            evidence = _verified_tp1(identity,row,opened,closed)
+            if evidence is not None:
+                take_profit['placed'] += 1
+                if evidence:
+                    take_profit['checked'] += 1
+                    if evidence['fraction'] > 0:
+                        take_profit['filled'] += 1
+                        take_profit['fraction_sum'] += evidence['fraction']
+                        if evidence['cash'] is not None and currency == 'USDC':
+                            take_profit['cash_checked'] += 1
+                            take_profit['cash'] += evidence['cash']
             key = identity[2] if len(identity) > 2 and identity[2] in _FILTER_LABELS else None
             subgroup = filters.setdefault(key, dict(count=0, wins=0, net=defaultdict(Decimal),
                 compared=0, model_wins=0, actual_wins=0, model_wins_actual_losses=0))
@@ -224,7 +263,8 @@ def reconcile(request, registered, *, now_ms):
                 unbanked["losses"] += value < 0
                 unbanked["net"][currency] += value
         return dict(account_result, bot=dict(bot), matched=matched, by_filter=filters,
-                    tp1_below_minimum=unbanked if unbanked["count"] else None, attribution_available=True)
+                    tp1_below_minimum=unbanked if unbanked["count"] else None,
+                    tp1_execution=take_profit, attribution_available=True)
     except (ValueError, InvalidOperation, OverflowError, KeyError, TypeError):
         return account_result
 
@@ -262,6 +302,18 @@ def format_closed_pnl(report):
         if group := report.get("tp1_below_minimum"):
             lines.append(f"*Бот отметил TP1, объём ниже минимума OKX* — {amounts(group['net'])} "
                          f"· закрыто позиций {group['count']} · в минус {group['losses']}.")
+        execution = report.get('tp1_execution') or {}
+        if execution.get('placed'):
+            placed, checked, filled = (execution[k] for k in ('placed','checked','filled'))
+            detail = (f"*Ордеры TP1* · выставлено для {placed} позиций · сверено {checked} "
+                      f"· часть закрылась в {filled} · без исполнения {checked - filled}.")
+            if filled:
+                fraction = execution['fraction_sum'] / filled * 100
+                detail += f" Средняя фактически закрытая доля по исполненным TP1 — {fraction:.1f}%."
+            if execution['cash_checked']:
+                detail += (f"\nРезультат только части TP1 после комиссий, до фандинга "
+                           f"({execution['cash_checked']} из {filled}) — *{execution['cash']:+.4f} USDC*.")
+            lines.append(detail)
         lines.append("Результат этого бота уже входит в итог общего счёта.")
     elif count:
         lines.append("Результат входов этого бота пока не подтверждён исполнениями OKX.")
@@ -291,7 +343,7 @@ def start_user_report(user_id, connection, deliver):
             def request(path, params):
                 return okx_trader._request(credentials, "GET", path, params=params, timeout=5)
 
-            report = reconcile(request, at_entry_order_identities(user_id, include_model=True),
+            report = reconcile(request, at_entry_order_identities(user_id, include_tp1_execution=True),
                                now_ms=int(time.time()*1000))
             current = at_get(user_id) or {}
             if not current.get("allowed") or any(current.get(key) != connection.get(key)

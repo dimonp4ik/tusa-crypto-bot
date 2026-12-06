@@ -1,4 +1,5 @@
 from decimal import Decimal
+import json
 import os
 import sqlite3
 from unittest.mock import patch
@@ -153,6 +154,29 @@ def test_real_result_for_minimum_tp1_uses_only_owned_positions_marked_while_open
     assert report["bot"] == {"USDC": Decimal("5.20")}
     assert report["tp1_below_minimum"] == dict(count=1, losses=1, net={"USDC": Decimal("-0.20")})
     assert "объём ниже минимума OKX* — -0.2000 USDC" in pnl.format_closed_pnl(report)
+
+
+def test_real_tp1_counts_separate_fills_zero_and_unverified_receipts():
+    rows = [position(i, pnl_value=value) for i, value in enumerate(('1.25', '-.65', '2.10', '7.00'))]
+    fills = [f for i, row in enumerate(rows) for f in lifecycle(row, f'entry{i}', 400-i*100)]
+
+    def receipt(i, quantity, **extra):
+        return json.dumps(dict(contracts=2, tp1_contracts=quantity, last_exit_ms=int(rows[i]['uTime']), **extra))
+
+    identities = {f'entry{i}': (INSTRUMENT, 'LONG', 'breakout', None, None, proof)
+                  for i, proof in enumerate(((True, 1, receipt(0, .5, tp1_net_usdc=.31)),
+                                             (True, 1, receipt(1, 0)),
+                                             (True, .5, receipt(2, 1))))}
+
+    report = pnl.reconcile(lambda path,_: (True, rows if path == pnl._HISTORY else fills),
+                           identities, now_ms=NOW)
+    assert report['matched'] == 3
+    execution = report['tp1_execution']
+    assert (execution['placed'], execution['checked'], execution['filled']) == (3, 2, 1)
+    assert execution['fraction_sum'] == Decimal('.25')
+    text = pnl.format_closed_pnl(report)
+    assert 'выставлено для 3 позиций · сверено 2 · часть закрылась в 1 · без исполнения 1' in text
+    assert '25.0%' in text and '+0.3100 USDC' in text
 
 
 def test_tp1_evidence_is_persisted_at_activation_and_legacy_rows_are_unknown(tmp_path, monkeypatch):

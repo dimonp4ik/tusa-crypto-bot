@@ -2850,12 +2850,14 @@ def at_get(user_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def at_entry_order_identities(user_id: int, *, include_tp1: bool = False, include_model: bool = False) -> dict:
+def at_entry_order_identities(user_id: int, *, include_tp1: bool = False, include_model: bool = False,
+                              include_tp1_execution: bool = False) -> dict:
     """Return submitted client IDs and verified local family labels for this user."""
     with _conn() as c:
         rows = c.execute("""
             SELECT p.client_order_id, p.inst_id, p.direction, q.decision_context_json,
                    s.status, s.realized_r, s.entry_price, s.sl, s.closed_at,
+                   p.tp1_sz, p.tp1_algo_id, p.exit_receipt_json,
                    CASE WHEN p.tp1_skipped_minimum = 1 AND COALESCE(p.tp1_algo_id, '') = ''
                          AND COALESCE(p.tp1_sz, 0) = 0 THEN s.tp1_hit_at END AS tp1_without_order_at
             FROM autotrade_positions p
@@ -2869,6 +2871,7 @@ def at_entry_order_identities(user_id: int, *, include_tp1: bool = False, includ
     orders = {}
     tp1_marks = {}
     model_outcomes = {}
+    execution = {}
     now = time_mod.time()
     for row in rows:
         key = row["client_order_id"]
@@ -2876,18 +2879,23 @@ def at_entry_order_identities(user_id: int, *, include_tp1: bool = False, includ
         family = _profit_first_family(_profit_first_evidence(row["decision_context_json"]))
         if family is not None:
             families.add(family)
-        if include_tp1 or include_model:
+        if include_tp1 or include_model or include_tp1_execution:
             tp1_marks.setdefault(key, set()).add(row["tp1_without_order_at"])
-        if include_model:
+        if include_model or include_tp1_execution:
             net_r = _at_closed_signal_net_r(row, now)
             model_outcomes.setdefault(key, set()).add(net_r)
+        if include_tp1_execution:
+            execution.setdefault(key, set()).add((bool(row['tp1_algo_id']), row['tp1_sz'], row['exit_receipt_json']))
     result = {key: (inst, direction, next(iter(families)) if len(families) == 1 else None)
               for key, (inst, direction, families) in orders.items()}
-    if include_tp1 or include_model:
+    if include_tp1 or include_model or include_tp1_execution:
         result = {key: (*identity, next(iter(tp1_marks[key])) if len(tp1_marks[key]) == 1 else None)
                   for key, identity in result.items()}
-    if include_model:
+    if include_model or include_tp1_execution:
         result = {key: (*identity, next(iter(model_outcomes[key])) if len(model_outcomes[key]) == 1 else None)
+                  for key, identity in result.items()}
+    if include_tp1_execution:
+        result = {key: (*identity, next(iter(execution[key])) if len(execution[key]) == 1 else None)
                   for key, identity in result.items()}
     return result
 
