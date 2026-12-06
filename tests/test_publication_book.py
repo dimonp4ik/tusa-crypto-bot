@@ -74,6 +74,28 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot(caplog):
         assert 'setup=2 symbol=LINKUSDT bar=980.0 started_ms=1000000 receipts_ms=1000000 wide=False' in caplog.text
 
 
+def test_rpi_observation_of_wide_route_cannot_publish_or_trade():
+    candidate = dict(symbol='AAVEUSDT', direction='LONG', source='venue_shadow_profit_first_2r',
+                     _shadow_only=False, _profit_first_material_shadow=True, strategy_entry_bar_ts=980.,
+                     _decision_context={'family': 'breakout'}, current_price=100., atr=.75,
+                     fixed_stop_atr=2., fixed_target_r=.5, fixed_runner_target_r=2.)
+    with patch.object(main.time, 'time', return_value=1000.), \
+         patch('src.publication_book.time.sleep'), \
+         patch.object(main, 'get_recent_signals', return_value=[]), \
+         patch.object(main, 'send_signal') as send, \
+         patch.object(main, 'mark_setup_blocked') as blocked, \
+         patch.object(main._okx_trade, 'get_order_book', side_effect=[book(80, 999_100), book(79, 999_200)]), \
+         patch('src.rpi_entry_observer.record') as observe, \
+         patch.object(main.autotrader, 'open_positions_for_signal') as order:
+        assert main._publish_venue_candidates([(candidate, 8)], instruments={'AAVE': 'AAVE-X'}) == 0
+    blocked.assert_called_once_with(8, 'spread_at_publish')
+    observe.assert_called_once_with('publication', 8, 'AAVE-X', 'LONG', stop=98.5,
+                                    tp1=100.75, tp2=103., reason='spread exceeds limit',
+                                    deadline_ms=int((980+main._MAX_VENUE_ENTRY_DELAY_SEC)*1000))
+    send.assert_not_called()
+    order.assert_not_called()
+
+
 @pytest.mark.parametrize("side,close,high,low,expected", [
     ("LONG", 102., 104., 99., 101.),
     ("SHORT", 98., 101., 96., 99.),

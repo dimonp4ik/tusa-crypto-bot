@@ -581,6 +581,13 @@ def _open_for_account_locked(
         elif isinstance(exc, DepthSlippageLimitError):
             friendly += (f" (среднее {exc.average * 100:.4f}%, по худшей цене "
                          f"{exc.worst * 100:.4f}%, предел {exc.limit * 100:.4f}%)")
+        try:
+            from src import rpi_entry_observer
+            rpi_entry_observer.record('execution', sig['id'], inst_id, direction, stop=original_sl,
+                                      tp1=target1, tp2=float(sig['tp2']), reason=detail,
+                                      deadline_ms=deadline_ms, client_margin=margin)
+        except Exception as audit_error:
+            log.debug('RPI entry observation skipped (%s)', type(audit_error).__name__)
         _entry_skip(
             uid, sig, inst_id, friendly,
             f"ℹ️ Автотрейдинг: {disp} пропущен — {friendly}.")

@@ -67,7 +67,7 @@ from src.crypto_okx_1h_shadow_router import (
 from src.telegram_notifier import (
     send_signal, send_status, send_signal_update, send_morning_digest, send_weekly_digest,
     send_daily_prayer, send_commandments, send_evening_prayer, send_evening_ritual,
-    _disp_sym, _esc, _format_price,
+    _disp_sym, _esc, _format_price, bracket_for_analysis,
 )
 from src.news_agent import get_daily_digest, get_day_events, generate_weekly_commentary
 from src.r_model import blended_r
@@ -909,7 +909,7 @@ def _crypto_scan_status_text() -> str:
 def status():
     deploy_sha = (os.getenv("RAILWAY_GIT_COMMIT_SHA")
                   or os.getenv("GIT_COMMIT_SHA") or "unknown")[:8]
-    from src.db import countertrend_wick_shadow_outcomes, get_tp1_volume_forward_stats
+    from src.db import countertrend_wick_shadow_outcomes, get_rpi_entry_counts, get_tp1_volume_forward_stats
 
     try:
         tp1 = get_tp1_volume_forward_stats(since=1794009600)
@@ -950,6 +950,13 @@ def status():
         )
     except Exception:
         breakout_status = "Пробой по стакану · аудит временно недоступен. "
+    try:
+        counts = get_rpi_entry_counts(time.time() - 30 * 86400)
+        checked = sum(row[0] for row in counts.values())
+        rescued = sum(row[1] for row in counts.values())
+        rpi_status = f"RPI shadow, 30 days: {checked} checked, {rescued} passed only with RPI. "
+    except Exception:
+        rpi_status = "RPI shadow: unavailable. "
     return (f"Mode: {DEPLOYMENT_MODE}. Strategy: audited direct-venue router. "
             f"Build: {deploy_sha}. "
             f"Execution: {_execution_state_text()}. "
@@ -963,7 +970,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. "
-            f"{tp1_status}{wick_status}{pause_status}{breakout_status}"
+            f"{tp1_status}{wick_status}{pause_status}{breakout_status}{rpi_status}"
             f"{_crypto_filter_results().replace(chr(10), ' | ')}. "
             f"{_crypto_scan_status_text().replace(chr(10), ' | ')}"), 200
 
@@ -4713,6 +4720,13 @@ def _publish_venue_candidates(
                 reject_audit["stale_at_publish"] = reject_audit.get("stale_at_publish", 0) + 1
             continue
         live_candidate = not analysis.get("_shadow_only", True)
+        paper_reason = None
+        if live_candidate and analysis.get("_profit_first_material_shadow"):
+            context = analysis.get("_decision_context") or {}
+            if context.get("family") == "range_reversion" and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
+                paper_reason = "range_reversion"
+            elif long_pullback_against_btc(direction, context):
+                paper_reason = "long_pullback_weak_btc"
         if instruments is not None and entry_bar and live_candidate:
             from src.publication_book import publication_book
             inst_id = instruments.get(_base_of_symbol(analysis['symbol']))
@@ -4742,20 +4756,21 @@ def _publish_venue_candidates(
                 mark_setup_blocked(setup_id, reason)
                 if reject_audit is not None:
                     reject_audit[reason] = reject_audit.get(reason, 0) + 1
+                if not late and not paper_reason and analysis.get("_profit_first_material_shadow"):
+                    try:
+                        from src import rpi_entry_observer
+                        tp1, tp2, sl = bracket_for_analysis(analysis, analysis["current_price"])
+                        rpi_entry_observer.record('publication', setup_id, inst_id, direction, stop=sl,
+                                                  tp1=tp1, tp2=tp2, reason='spread exceeds limit',
+                                                  deadline_ms=int((float(entry_bar) + _MAX_VENUE_ENTRY_DELAY_SEC) * 1000))
+                    except Exception as audit_error:
+                        log.debug('RPI publication observation skipped (%s)', type(audit_error).__name__)
                 continue
-        if live_candidate and analysis.get("_profit_first_material_shadow"):
-            # Apply after the normal market preflight so the same signals
-            # still enter the signal ledger and consume the same scan quota.
-            context = analysis.get("_decision_context") or {}
-            paper_reason = None
-            if context.get("family") == "range_reversion" and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
-                paper_reason = "range_reversion"
-            elif long_pullback_against_btc(direction, context):
-                paper_reason = "long_pullback_weak_btc"
-            if paper_reason:
-                analysis["_shadow_only"] = True
-                analysis["_paper_reason"] = paper_reason
-                log.info("Venue paper setup=%s symbol=%s reason=%s", setup_id, analysis["symbol"], paper_reason)
+        if paper_reason:
+            # A PAPER decision keeps the normal market preflight and scan quota.
+            analysis["_shadow_only"] = True
+            analysis["_paper_reason"] = paper_reason
+            log.info("Venue paper setup=%s symbol=%s reason=%s", setup_id, analysis["symbol"], paper_reason)
         send_started = time.monotonic()
         sent = send_signal(analysis)
         if entry_bar and live_candidate:

@@ -589,6 +589,34 @@ def init_db():
             ON autotrade_positions(user_id, client_order_id)
             WHERE client_order_id IS NOT NULL AND client_order_id != ''
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS rpi_entry_observations (
+                stage TEXT NOT NULL, candidate_id INTEGER NOT NULL, observed_at REAL NOT NULL,
+                rescued INTEGER NOT NULL, evidence_json TEXT NOT NULL,
+                PRIMARY KEY (stage, candidate_id)
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_rpi_entries_observed ON rpi_entry_observations(observed_at)")
+
+
+def record_rpi_entry_observation(stage: str, candidate_id: int, observed_at: float, evidence: dict) -> bool:
+    """Keep the first contemporaneous comparison for a signal and stage."""
+    with _conn() as c:
+        c.execute("DELETE FROM rpi_entry_observations WHERE observed_at < ?", (observed_at - 35 * 86400,))
+        return c.execute("""
+            INSERT INTO rpi_entry_observations (stage,candidate_id,observed_at,rescued,evidence_json)
+            VALUES (?,?,?,?,?) ON CONFLICT(stage,candidate_id) DO NOTHING
+        """, (stage, candidate_id, observed_at, int(evidence['rescued']),
+              json.dumps(evidence, allow_nan=False, separators=(',', ':')))).rowcount == 1
+
+
+def get_rpi_entry_counts(since: float) -> dict:
+    with _conn() as c:
+        rows = c.execute("""
+            SELECT stage, COUNT(*) AS checked, SUM(rescued) AS rescued
+            FROM rpi_entry_observations WHERE observed_at >= ? GROUP BY stage
+        """, (since,)).fetchall()
+    return {row['stage']: (row['checked'], row['rescued']) for row in rows}
 
 
 def get_bot_state(key: str) -> str | None:

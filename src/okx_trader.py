@@ -1006,3 +1006,18 @@ def get_order_book(inst_id: str, *, timeout: float = 5) -> dict | None:
     except Exception as exc:
         _log.warning("order book unavailable %s: %s", inst_id, exc)
         return None
+
+
+def get_rpi_order_book(inst_id: str, *, timeout: float = 1.0) -> dict | None:
+    """Read combined and ordinary depth from the same public OKX snapshot."""
+    try:
+        response = requests.get(_base_url() + "/api/v5/market/books-rpi",
+                                params={"instId": inst_id, "sz": "50"}, timeout=timeout)
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict) or body.get("code") != "0":
+            return None
+        row, = body["data"]
+        return row if isinstance(row, dict) and row.get("instId", inst_id) == inst_id else None
+    except (requests.RequestException, TypeError, ValueError, KeyError):
+        return None
