@@ -25,8 +25,10 @@ def test_paused_observation_runs_outside_the_position_monitor_lock():
 def test_paused_scan_persists_observations_without_publishing_or_claiming_the_live_bar(monkeypatch):
     now = datetime(2026, 11, 21, 22, 0, 12, tzinfo=timezone.utc)
     bucket = int(now.timestamp()) - 12
-    candles = dict(time=[bucket - 900, bucket], open=[100., 101.], close=[101., 101.2],
-                   high=[101., 101.3], low=[99., 100.9], volume=[30., 1.], confirmed=[True, False])
+    candles = dict(time=list(range(bucket-96*900,bucket+900,900)),open=[99.]*96+[101.],
+                   close=[99.]*96+[101.2],high=[99.1]*96+[101.3],low=[98.9]*96+[100.9],
+                   volume=[30.]*96+[1.],confirmed=[True]*96+[False])
+    candles['high'][7],candles['high'][14] = 100.8,100.9
     monkeypatch.setattr(main, "TRADE_WEEKENDS", True)
     monkeypatch.setattr(main, "TRADING_HOURS_START", 0)
     monkeypatch.setattr(main, "TRADING_HOURS_END", 24)
@@ -42,10 +44,12 @@ def test_paused_scan_persists_observations_without_publishing_or_claiming_the_li
           patch.object(main, "get_klines_xperp", return_value=candles),
           patch.object(main, "_venue_signal_on_cooldown", return_value=False),
           patch.object(main, "profit_first_material_shadow_setups",
-                       return_value=[dict(direction="LONG")]),
+                       return_value=[dict(direction="LONG", family="breakout", entry_time=bucket,
+                                          entry=100., sl=98., target_r=.5, runner_target_r=2.)]),
           patch.object(main, "prequalified_2r_shadow_setups", return_value=[]) as second_route,
           patch.object(main, "_venue_analysis",
-                       side_effect=lambda *_: {"symbol": "BTCUSDT", "direction": "LONG", "source": "normal"}),
+                       side_effect=lambda symbol, row: {"symbol": symbol, "direction": "LONG", "source": "normal",
+                                                        "_decision_context": row}),
           patch.object(main, "log_setup_candidate_once", return_value=1) as claim,
           patch.object(main, "_publish_venue_candidates", return_value=0) as publish,
           patch.object(main, "_record_candidate_decision_books") as books,
@@ -59,6 +63,7 @@ def test_paused_scan_persists_observations_without_publishing_or_claiming_the_li
         assert claim.call_args.kwargs == {"block_reason": "daily_loss_pause"}
         assert claim.call_args.args[0]["source"] == db.LOSS_PAUSE_RESEARCH_SOURCE
         assert claim.call_args.args[0]["_shadow_only"] is True
+        assert claim.call_args.args[0]["_decision_context"]["target_structure_level"] == 100.8
         assert books.call_args.args[0][0][1] == 1
         saved = audit.call_args.args[0]
         assert saved["result"] == "daily_loss_pause"
@@ -68,6 +73,7 @@ def test_paused_scan_persists_observations_without_publishing_or_claiming_the_li
         main._run_venue_strategy_scan(early=True)
         publish.assert_called_once()
         assert claim.call_args.args[0]["source"] == "normal"
+        assert publish.call_args.args[0][0][0]["_decision_context"]["target_structure_repeated"] == 1
         state.assert_called_once_with("crypto_completed_early_bar", str(bucket))
 
 

@@ -12,9 +12,9 @@ NUMERIC=frozenset('signal_bar_ts entry entry_time entry_reference_price entry_dr
     'signal_open signal_high signal_low signal_close signal_volume '
     'reference_observed_at reference_bar_ts reference_volume reference_high reference_low reference_close '
     'market_observed_at market_reference_price wick_btc_aligned_4h wick_directional_close wick_would_skip '
-    'breakout_level'.split())
+    'breakout_level target_structure_level target_structure_distance_r target_structure_repeated'.split())
 LABELS=frozenset('module family direction btc_regime utc_session reference_sample_kind market_sample_kind '
-    'wick_shadow_profile'.split())
+    'wick_shadow_profile target_structure_profile'.split())
 BTC_REGIMES = frozenset(('bear', 'bear_rally', 'bull', 'bull_pullback'))
 
 

@@ -49,6 +49,7 @@ from src.filter_variants import VARIANTS
 from src.crypto_venue_router import ROBUST_SYMBOLS, prequalified_2r_shadow_setups
 from src.crypto_wick_shadow import countertrend_wick_evidence
 from src.decision_context import long_pullback_against_btc
+from src.breakout_target_observation import breakout_target_observation
 from src.db import LOSS_PAUSE_RESEARCH_SOURCE, loss_pause_research_summary
 from src.crypto_profit_first_material_shadow_router import (
     REQUIRED_BTC_HISTORY_BARS, REQUIRED_SYMBOL_HISTORY_BARS,
@@ -5021,6 +5022,8 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
             for row in rows:
                 row.update(reference_samples.get(symbol, {}))
                 row.update(countertrend_wick_evidence(candles, btc, row["direction"]))
+                target_observation = breakout_target_observation(candles, row)
+                row.update(target_observation)
                 # The 5m supplement already carries its own bar timestamp.
                 # Production 15m rows do not, so only fill a missing value.
                 row.setdefault("signal_bar_ts", candles["time"][-1])
@@ -5033,6 +5036,14 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                 if not setup_id:
                     portfolio_rejects["duplicate_bar"] += 1
                     continue
+                if target_observation:
+                    log.info("Crypto target shadow setup=%s symbol=%s bar=%s profile=%s repeated=%s level=%s "
+                             "distance_r=%s entry=%s stop=%s tp1_r=%s tp2_r=%s",
+                             setup_id, symbol, entry_time, target_observation['target_structure_profile'],
+                             target_observation['target_structure_repeated'],
+                             target_observation.get('target_structure_level'),
+                             target_observation.get('target_structure_distance_r'), row['entry'], row['sl'],
+                             row['target_r'], row['runner_target_r'])
                 analysis["_setup_log_id"] = setup_id
                 if _venue_signal_on_cooldown(symbol, analysis["direction"]):
                     portfolio_rejects["cooldown"] += 1
