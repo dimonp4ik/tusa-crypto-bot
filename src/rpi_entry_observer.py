@@ -1,6 +1,6 @@
 """Compare public RPI depth for declined entries without sending orders."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import math
@@ -144,3 +144,9 @@ def record(stage, candidate_id, instrument, side, *, stop, tp1, tp2, reason, dea
         _QUEUE.put_nowait(item)
     except Full:
         LOG.debug('RPI entry observation queue is full')
+    # Keep the separate swap observation independent of existing RPI sampling.
+    try:
+        from src import swap_entry_observer
+        swap_entry_observer.enqueue(replace(item, client_margin=None))
+    except Exception as exc:
+        LOG.debug('SWAP observation enqueue unavailable (%s)', type(exc).__name__)

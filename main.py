@@ -910,7 +910,7 @@ def _crypto_scan_status_text() -> str:
 def status():
     deploy_sha = (os.getenv("RAILWAY_GIT_COMMIT_SHA")
                   or os.getenv("GIT_COMMIT_SHA") or "unknown")[:8]
-    from src.db import countertrend_wick_shadow_outcomes, get_rpi_entry_counts, get_tp1_volume_forward_stats
+    from src.db import countertrend_wick_shadow_outcomes, get_rpi_entry_counts, get_swap_entry_counts, get_tp1_volume_forward_stats
 
     try:
         tp1 = get_tp1_volume_forward_stats(since=1794009600)
@@ -958,6 +958,11 @@ def status():
         rpi_status = f"RPI shadow, 30 days: {checked} checked, {rescued} passed only with RPI. "
     except Exception:
         rpi_status = "RPI shadow: unavailable. "
+    try:
+        checked, rescued = get_swap_entry_counts(time.time() - 30 * 86400)
+        swap_status = f"SWAP shadow, 30 days: {checked} checked, {rescued} passed only on SWAP. "
+    except Exception:
+        swap_status = "SWAP shadow: unavailable. "
     return (f"Mode: {DEPLOYMENT_MODE}. Strategy: audited direct-venue router. "
             f"Build: {deploy_sha}. "
             f"Execution: {_execution_state_text()}. "
@@ -971,7 +976,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. "
-            f"{tp1_status}{wick_status}{pause_status}{breakout_status}{rpi_status}"
+            f"{tp1_status}{wick_status}{pause_status}{breakout_status}{rpi_status}{swap_status}"
             f"{_crypto_filter_results().replace(chr(10), ' | ')}. "
             f"{_crypto_scan_status_text().replace(chr(10), ' | ')}"), 200
 
