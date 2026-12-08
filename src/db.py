@@ -3272,7 +3272,7 @@ def countertrend_wick_shadow_outcomes(since_ts: float) -> dict:
     """Use the recorded decision snapshot and the linked paper signal outcome."""
     with _conn() as c:
         rows = c.execute("""
-            SELECT s.id AS signal_id, q.decision_context_json, s.realized_r
+            SELECT s.id AS signal_id, q.decision_context_json, s.realized_r, s.autotrade_eligible
               FROM signals AS s
               JOIN setup_log AS q ON q.signal_id = s.id
              WHERE q.source = 'venue_shadow_profit_first_2r' AND s.opened_at >= ?
@@ -3281,6 +3281,8 @@ def countertrend_wick_shadow_outcomes(since_ts: float) -> dict:
         """, (since_ts,)).fetchall()
     groups = {name: {"observed": 0, "resolved": 0, "total_r": 0.}
               for name in ("kept", "would_skip")}
+    flagged_by_eligibility = {name: {"observed": 0, "resolved": 0, "total_r": 0.}
+                              for name in ("eligible", "paper")}
     seen = set()
     for row in rows:
         if row["signal_id"] in seen:
@@ -3293,13 +3295,17 @@ def countertrend_wick_shadow_outcomes(since_ts: float) -> dict:
                 continue
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        group = groups["would_skip" if flag else "kept"]
-        group["observed"] += 1
+        targets = [groups["would_skip" if flag else "kept"]]
+        if flag:
+            mode = "eligible" if row["autotrade_eligible"] == 1 else "paper"
+            targets.append(flagged_by_eligibility[mode])
         r = row["realized_r"]
-        if isinstance(r, (int, float)) and math.isfinite(r):
-            group["resolved"] += 1
-            group["total_r"] += r
-    return groups
+        for group in targets:
+            group["observed"] += 1
+            if isinstance(r, (int, float)) and math.isfinite(r):
+                group["resolved"] += 1
+                group["total_r"] += r
+    return dict(groups, flagged_by_eligibility=flagged_by_eligibility)
 
 
 def loss_pause_research_summary(since_ts: float) -> dict:

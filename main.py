@@ -927,9 +927,14 @@ def status():
     try:
         wick = countertrend_wick_shadow_outcomes(time.time() - 30 * 86400)
         kept, skipped = wick["kept"], wick["would_skip"]
-        wick_status = (f"Countertrend wick shadow: kept {kept['resolved']}/{kept['observed']} closed "
-                       f"({kept['total_r']:+.2f}R), would skip {skipped['resolved']}/{skipped['observed']} closed "
-                       f"({skipped['total_r']:+.2f}R). ")
+        eligible = wick["flagged_by_eligibility"]["eligible"]
+        paper = wick["flagged_by_eligibility"]["paper"]
+        wick_status = (f"Свеча против BTC · модель сигналов до затрат. "
+                       f"Без флага закрыто {kept['resolved']}/{kept['observed']} ({kept['total_r']:+.2f}R). "
+                       f"С флагом закрыто {skipped['resolved']}/{skipped['observed']} ({skipped['total_r']:+.2f}R), "
+                       f"из них допуск к автоторгам {eligible['resolved']}/{eligible['observed']} "
+                       f"({eligible['total_r']:+.2f}R), PAPER {paper['resolved']}/{paper['observed']} "
+                       f"({paper['total_r']:+.2f}R). ")
     except Exception:
         wick_status = "Countertrend wick shadow: unavailable. "
     try:
