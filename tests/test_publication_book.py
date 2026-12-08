@@ -116,6 +116,8 @@ def test_breakout_audit_preserves_publication_quote_and_counts_closed_signals(tm
         ("SHORT", 100., 100.01, 100.03, "SL_HIT", -1.),
         ("LONG", 99.98, 99.99, 100.01, "OPEN", None),
         ("SHORT", 100., 99.97, 99.99, "TP2_HIT", 2.),
+        ("LONG", 100., 100., 100.01, "SL_HIT", -1.),
+        ("SHORT", 100., 99.99, 100., "TP2_HIT", 2.),
     ]
     for side, boundary, bid, ask, status, rr in controls:
         analysis = dict(source="venue_shadow_profit_first_2r", symbol="TEST", direction=side,
@@ -136,6 +138,7 @@ def test_breakout_audit_preserves_publication_quote_and_counts_closed_signals(tm
     db.record_breakout_publication_quote(setup, bid=101., ask=99., observed_at=now)
     assert db.breakout_publication_outcomes(now - 60) == {
         "back_inside": dict(observed=2, closed=2, stops=2, gross_r=-2.05),
+        "across_boundary": dict(observed=2, closed=2, stops=1, gross_r=1.),
         "outside": dict(observed=2, closed=1, stops=0, gross_r=2.),
     }
 

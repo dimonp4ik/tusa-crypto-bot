@@ -941,11 +941,15 @@ def status():
         pause_status = "Loss-pause shadow: unavailable. "
     try:
         breakout = breakout_publication_outcomes(time.time() - 30 * 86400)
-        outside, inside = breakout["outside"], breakout["back_inside"]
+        outside = breakout["outside"]
+        across = breakout["across_boundary"]
+        inside = breakout["back_inside"]
         breakout_status = (
             f"Пробой по стакану · аудит перед публикацией: "
-            f"за уровнем {outside['closed']}/{outside['observed']} закрыто, "
+            f"весь стакан за уровнем {outside['closed']}/{outside['observed']} закрыто, "
             f"{outside['stops']} стопов ({outside['gross_r']:+.2f}R до затрат); "
+            f"спред пересекает уровень {across['closed']}/{across['observed']} закрыто, "
+            f"{across['stops']} стопов ({across['gross_r']:+.2f}R до затрат); "
             f"внутри {inside['closed']}/{inside['observed']} закрыто, "
             f"{inside['stops']} стопов ({inside['gross_r']:+.2f}R до затрат). "
         )

@@ -2214,7 +2214,7 @@ def breakout_publication_outcomes(since_ts: float) -> dict:
              ORDER BY s.id, q.id
         """, (since_ts,)).fetchall()
     groups = {name: dict(observed=0, closed=0, stops=0, gross_r=0.)
-              for name in ("outside", "back_inside")}
+              for name in ("outside", "across_boundary", "back_inside")}
     seen = set()
     for row in rows:
         if row["signal_id"] in seen:
@@ -2231,8 +2231,12 @@ def breakout_publication_outcomes(since_ts: float) -> dict:
         except (ValueError, KeyError, TypeError, OverflowError):
             continue
         seen.add(row["signal_id"])
-        inside = ask <= edge if side == "LONG" else bid >= edge
-        g = groups["back_inside" if inside else "outside"]
+        if side == "LONG":
+            inside, outside = ask <= edge, bid > edge
+        else:
+            inside, outside = bid >= edge, ask < edge
+        group = "back_inside" if inside else "outside" if outside else "across_boundary"
+        g = groups[group]
         g["observed"] += 1
         net = row["realized_r"]
         if row["closed_at"] is not None and isinstance(net, (int, float)) and math.isfinite(net):
