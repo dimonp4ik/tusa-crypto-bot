@@ -70,6 +70,8 @@ def test_read_only_worker_persists_verified_last_fill_for_an_already_closed_posi
                            'FROM autotrade_positions WHERE id=?', (intent,)).fetchone()
     assert tuple(row) == (round(now*1000), 'CLOSED', 100., 100.12)
     assert 'entry fill confirmed' in caplog.text and 'entry1' not in caplog.text
+    assert 'direction=LONG' in caplog.text
+    assert 'plan_entry=100.0 plan_sl=99.0 plan_tp1=101.0 plan_tp2=102.0' in caplog.text
 
 
 def test_existing_fill_clock_can_gain_its_verified_price_but_cannot_be_revised(journal):
