@@ -86,11 +86,12 @@ def test_one_flat_tp1_response_does_not_retire_the_position_or_cancel_its_stop()
     close.assert_not_called();cancel.assert_not_called()
 
 
-@pytest.mark.parametrize('size_reads,actual_size,expected',[
-    ([(True,5)],5,2), ([(True,3)],3,1), ([(True,1)],1,1),
-    ([(True,0),(True,3)],3,1), ([(False,None),(True,0)],None,None),
+@pytest.mark.parametrize('size_reads,actual_size,expected,pct,minimum',[
+    ([(True,5)],5,2,50,True), ([(True,3)],3,1,50,True), ([(True,1)],1,1,50,True),
+    ([(True,0),(True,3)],3,1,50,True), ([(False,None),(True,0)],None,None,50,True),
+    ([(True,5)],5,5,100,False), ([(True,5)],5,5,100,True),
 ])
-def test_real_entry_uses_actual_fill_for_minimum_tp1_order(size_reads,actual_size,expected):
+def test_real_entry_uses_actual_fill_for_tp1_order(size_reads,actual_size,expected,pct,minimum):
     spec=dict(ctVal=1,lotSz=1,minSz=1,tickSz=.1)
     sig=dict(id=11,symbol='BTCUSDT',direction='LONG',entry_price=7.8,sl=7,tp1=8.5,tp2=10)
     messages=[]
@@ -121,7 +122,7 @@ def test_real_entry_uses_actual_fill_for_minimum_tp1_order(size_reads,actual_siz
 
         stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=position_size))
         order=stack.enter_context(patch.object(at.okx,'place_tp1_partial',return_value=(True,'tp1-1')))
-        at._open_for_user(dict(user_id=7,size_mode='percent',size_value=3,tp1_close_pct=50,tp1_minimum_close=1),
+        at._open_for_user(dict(user_id=7,size_mode='percent',size_value=3,tp1_close_pct=pct,tp1_minimum_close=minimum),
             sig,'BTC-USDT-SWAP','BTC')
     assert activate.call_args.kwargs['entry_filled_sz'] == actual_size
     assert read_count == 1 + len(size_reads)
@@ -132,4 +133,6 @@ def test_real_entry_uses_actual_fill_for_minimum_tp1_order(size_reads,actual_siz
         assert 'Объём заявки' in messages[-1]
         return
     assert order.call_args.args[-1]==expected
-    if actual_size==1:assert 'Остатка к TP2 не будет' in messages[-1]
+    if expected == actual_size:
+        assert 'Остатка к TP2 не будет' in messages[-1]
+        assert ('позиция не делится' in messages[-1]) == (pct < 100)
