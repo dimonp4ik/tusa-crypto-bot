@@ -48,6 +48,7 @@ from src.binance_client import (
 from src.filter_variants import VARIANTS
 from src.crypto_venue_router import ROBUST_SYMBOLS, prequalified_2r_shadow_setups
 from src.crypto_wick_shadow import countertrend_wick_evidence
+from src.crypto_relative_slot_shadow import signed_relative_hour
 from src.decision_context import long_pullback_against_btc
 from src.breakout_target_observation import breakout_target_observation
 from src.db import LOSS_PAUSE_RESEARCH_SOURCE, loss_pause_research_summary
@@ -4813,6 +4814,8 @@ def _publish_venue_candidates(
                 if signal is None:
                     log.error("Live signal %s disappeared before autotrade", signal_id)
                 else:
+                    if "_relative_hour_shadow" in analysis:
+                        signal = dict(signal, _relative_hour_shadow=analysis["_relative_hour_shadow"])
                     autotrader.open_positions_for_signal(signal)
         published += 1
         recent_hour_count += 1
@@ -5049,6 +5052,8 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                 # Production 15m rows do not, so only fill a missing value.
                 row.setdefault("signal_bar_ts", candles["time"][-1])
                 analysis = _venue_analysis(symbol, row)
+                analysis["_relative_hour_shadow"] = signed_relative_hour(
+                    candles, btc, entry_time, analysis["direction"])
                 if loss_paused:
                     analysis.update(source=LOSS_PAUSE_RESEARCH_SOURCE, _shadow_only=True)
                     setup_id = log_setup_candidate_once(analysis, block_reason="daily_loss_pause")

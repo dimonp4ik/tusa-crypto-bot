@@ -993,6 +993,11 @@ def _open_for_account_locked(
         record_exposure(intent_id, sig, inst_id, latest_positions, account_snapshot_at)
     except Exception:
         log.warning("factor exposure shadow unavailable for position=%s", intent_id)
+    try:
+        from src.crypto_relative_slot_shadow import record as record_relative_slot
+        record_relative_slot(intent_id, sig, inst_id, latest_positions, local_instruments)
+    except Exception:
+        log.warning("crypto relative slot shadow unavailable for position=%s", intent_id)
     if _avg_px and planned > 0:
         reference = sig.get("entry_reference_price")
         sign = 1 if sig["direction"] == "LONG" else -1

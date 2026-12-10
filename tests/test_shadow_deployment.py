@@ -272,6 +272,7 @@ class ShadowDeploymentTests(unittest.TestCase):
         analysis = {
             "symbol": "AAVEUSDT", "direction": "SHORT",
             "source": "venue_shadow_profit_first_2r", "_shadow_only": False,
+            "_relative_hour_shadow": -.01,
         }
         persisted = {"id": 81, "symbol": "AAVEUSDT",
                      "direction": "SHORT", "autotrade_eligible": 1}
@@ -289,7 +290,7 @@ class ShadowDeploymentTests(unittest.TestCase):
              patch.object(main.autotrader, "open_positions_for_signal") as open_live:
             self.assertEqual(main._publish_venue_candidates([(analysis, 8)]), 1)
 
-        open_live.assert_called_once_with(persisted)
+        open_live.assert_called_once_with(dict(persisted, _relative_hour_shadow=-.01))
 
     def test_shadow_profit_first_candidate_never_reaches_autotrader(self):
         analysis = {
