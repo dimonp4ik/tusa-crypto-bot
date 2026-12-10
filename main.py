@@ -910,7 +910,8 @@ def _crypto_scan_status_text() -> str:
 def status():
     deploy_sha = (os.getenv("RAILWAY_GIT_COMMIT_SHA")
                   or os.getenv("GIT_COMMIT_SHA") or "unknown")[:8]
-    from src.db import countertrend_wick_shadow_outcomes, get_rpi_entry_counts, get_swap_entry_counts, get_tp1_volume_forward_stats
+    from src.db import (countertrend_wick_shadow_outcomes, get_breakout_exit_counts, get_rpi_entry_counts,
+                        get_swap_entry_counts, get_tp1_volume_forward_stats)
 
     try:
         tp1 = get_tp1_volume_forward_stats(since=1794009600)
@@ -972,6 +973,12 @@ def status():
         swap_status = f"SWAP shadow, 30 days: {checked} checked, {rescued} passed only on SWAP. "
     except Exception:
         swap_status = "SWAP shadow: unavailable. "
+    try:
+        checked, quoted, closed = get_breakout_exit_counts(time.time() - 30 * 86400)
+        breakout_exit_status = (f"Ранний выход из пробоя · PAPER: {checked} проверок, {quoted} котировок выхода, "
+                                f"у {closed} из них подтверждён исход реальной позиции. ")
+    except Exception:
+        breakout_exit_status = "Ранний выход из пробоя · PAPER: отчёт недоступен. "
     return (f"Mode: {DEPLOYMENT_MODE}. Strategy: audited direct-venue router. "
             f"Build: {deploy_sha}. "
             f"Execution: {_execution_state_text()}. "
@@ -985,7 +992,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. "
-            f"{tp1_status}{wick_status}{pause_status}{breakout_status}{rpi_status}{swap_status}"
+            f"{tp1_status}{wick_status}{pause_status}{breakout_status}{rpi_status}{swap_status}{breakout_exit_status}"
             f"{_crypto_filter_results().replace(chr(10), ' | ')}. "
             f"{_crypto_scan_status_text().replace(chr(10), ' | ')}"), 200
 
@@ -5522,6 +5529,9 @@ def start_bot():
         from src.exit_execution import audit_exit_fills
         scheduler.add_job(audit_exit_fills, 'interval', seconds=60,
                           id='exit_fill_verification', max_instances=1, coalesce=True)
+        from src.crypto_breakout_exit_observer import observe_breakout_exits
+        scheduler.add_job(observe_breakout_exits, 'cron', minute='0,15,30,45', second=18, timezone='UTC',
+                          id='breakout_exit_observer', misfire_grace_time=10)
     scheduler.add_job(_setup_webhook, 'interval', seconds=60,
                       id='telegram_webhook_setup', max_instances=1, coalesce=True)
     scheduler.start()

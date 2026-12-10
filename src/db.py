@@ -605,6 +605,13 @@ def init_db():
             )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_swap_entries_observed ON swap_entry_observations(observed_at)")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS breakout_exit_observations (
+                position_id INTEGER NOT NULL, boundary INTEGER NOT NULL, observed_at REAL NOT NULL,
+                evidence_json TEXT NOT NULL, PRIMARY KEY(position_id,boundary)
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_breakout_exit_observed ON breakout_exit_observations(observed_at)")
 
 
 def record_rpi_entry_observation(stage: str, candidate_id: int, observed_at: float, evidence: dict) -> bool:
@@ -644,6 +651,49 @@ def get_swap_entry_counts(since: float) -> tuple[int, int]:
             FROM swap_entry_observations WHERE observed_at >= ?
         """, (since,)).fetchone()
     return row['checked'], row['rescued']
+
+
+def breakout_exit_positions(boundary: int) -> list:
+    """Use confirmed, protected entries still at their original size."""
+    with _conn(timeout=2.) as c:
+        rows = c.execute("""
+            SELECT p.id, p.signal_id, p.inst_id, p.direction, p.entry_last_fill_ms, p.entry_filled_sz,
+                   s.symbol, s.strategy_entry_bar_ts, s.entry_price, s.sl, s.tp1
+            FROM autotrade_positions p JOIN signals s ON s.id=p.signal_id
+            WHERE s.strategy_entry_bar_ts IN (?,?) AND s.status='OPEN' AND s.autotrade_eligible=1
+              AND p.status='OPEN' AND p.sl_algo_id!='' AND p.sz=p.entry_filled_sz AND p.entry_filled_sz>0
+              AND p.entry_last_fill_ms >= s.strategy_entry_bar_ts*1000 AND p.entry_last_fill_ms < ?
+              AND NOT EXISTS (SELECT 1 FROM breakout_exit_observations o WHERE o.position_id=p.id AND o.boundary=?)
+            ORDER BY p.id LIMIT 16
+        """, (boundary-900,boundary-1800,boundary*1000,boundary)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_breakout_exit_observation(position_id: int, boundary: int, observed_at: float, evidence: dict) -> bool:
+    payload = json.dumps(evidence,allow_nan=False,separators=(',',':'))
+    with _conn(timeout=2.) as c:
+        c.execute('DELETE FROM breakout_exit_observations WHERE observed_at < ?',(observed_at-35*86400,))
+        return c.execute("""
+            INSERT INTO breakout_exit_observations (position_id,boundary,observed_at,evidence_json)
+            SELECT p.id,?,?,? FROM autotrade_positions p JOIN signals s ON s.id=p.signal_id
+            WHERE p.id=? AND p.status='OPEN' AND p.sz=p.entry_filled_sz AND s.status='OPEN'
+            ON CONFLICT(position_id,boundary) DO NOTHING
+        """, (boundary,observed_at,payload,position_id)).rowcount==1
+
+
+def get_breakout_exit_counts(since: float) -> tuple[int,int,int]:
+    with _conn(timeout=2.) as c:
+        row = c.execute("""
+            SELECT COUNT(*) AS checked,
+                   COALESCE(SUM(json_extract(o.evidence_json,'$.status')='quoted'),0) AS quoted,
+                   COALESCE(SUM(json_extract(o.evidence_json,'$.status')='quoted'
+                       AND p.status='CLOSED'
+                       AND json_extract(p.exit_receipt_json,'$.pnl_after_fees_usdc') IS NOT NULL
+                       AND json_extract(p.exit_receipt_json,'$.last_exit_ms') > o.observed_at*1000),0) AS closed
+            FROM breakout_exit_observations o JOIN autotrade_positions p ON p.id=o.position_id
+            WHERE o.observed_at>=?
+        """, (since,)).fetchone()
+    return row['checked'],row['quoted'],row['closed']
 
 
 def get_bot_state(key: str) -> str | None:
