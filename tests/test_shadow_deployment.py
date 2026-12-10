@@ -766,7 +766,7 @@ class ShadowDeploymentTests(unittest.TestCase):
                 candidate = {
                     "symbol": "BTCUSDT", "direction": "LONG", "strategy_entry_bar_ts": 1800,
                     "_shadow_only": False, "_profit_first_material_shadow": True,
-                    "_decision_context": {"family": family},
+                    "_decision_context": {"family": family, "btc_regime": "bull"},
                 }
 
                 def send(analysis):
@@ -785,10 +785,16 @@ class ShadowDeploymentTests(unittest.TestCase):
                      patch.object(main, "_cache_signal"), \
                      patch.object(main, "link_setup_to_signal") as link, \
                      patch.object(main, "get_signal_by_id", return_value={"id": 81}), \
-                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions:
+                     patch.object(main.autotrader, "open_positions_for_signal") as open_positions, \
+                     self.assertLogs(main.log, level="INFO") as observed:
                     count = main._publish_venue_candidates(
                         [(candidate, 7)], instruments={"BTC": "BTC-X"})
                 self.assertEqual(count, 1)
+                dispatches = [m for m in observed.output if "venue publication dispatch timing" in m]
+                self.assertEqual(len(dispatches), 1)
+                self.assertIn("setup=7 signal=81", dispatches[0])
+                self.assertIn(f"family={family} direction=LONG btc_regime=bull route="
+                              f"{'PAPER' if paper else 'LIVE'}", dispatches[0])
                 book.assert_called_once()
                 sent.assert_called_once_with(7)
                 link.assert_called_once_with(7, 81)

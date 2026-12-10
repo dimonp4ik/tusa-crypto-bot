@@ -4744,8 +4744,8 @@ def _publish_venue_candidates(
             continue
         live_candidate = not analysis.get("_shadow_only", True)
         paper_reason = None
+        context = analysis.get("_decision_context") or {}
         if live_candidate and analysis.get("_profit_first_material_shadow"):
-            context = analysis.get("_decision_context") or {}
             if context.get("family") == "range_reversion" and not CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED:
                 paper_reason = "range_reversion"
             elif long_pullback_against_btc(direction, context):
@@ -4797,8 +4797,10 @@ def _publish_venue_candidates(
         send_started = time.monotonic()
         sent = send_signal(analysis)
         if entry_bar and live_candidate:
-            log.info("venue publication dispatch timing setup=%s signal=%s send_ms=%s sent=%s", setup_id,
-                     analysis.get('_signal_id'), round((time.monotonic() - send_started) * 1000), sent)
+            log.info("venue publication dispatch timing setup=%s signal=%s send_ms=%s sent=%s "
+                     "family=%s direction=%s btc_regime=%s route=%s", setup_id, analysis.get('_signal_id'),
+                     round((time.monotonic() - send_started) * 1000), sent, context.get("family") or "unknown",
+                     direction, context.get("btc_regime") or "unknown", "PAPER" if paper_reason else "LIVE")
         if not sent:
             mark_setup_blocked(setup_id, "send_failed")
             if reject_audit is not None:
