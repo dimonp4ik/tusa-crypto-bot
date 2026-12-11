@@ -3583,10 +3583,16 @@ def at_set_shared_claim(pos_id: int,claim_id: str,epoch: str,account_key: str) -
 
 
 def at_mark_shared_released(pos_id: int,claim_id: str,epoch: str) -> bool:
+    released_at = time_mod.time()
     with _conn() as c:
-        return c.execute("UPDATE autotrade_positions SET shared_released_at=? WHERE id=? "
-            "AND status='CLOSED' AND shared_claim_id=? AND shared_epoch=?",
-            (time_mod.time(),pos_id,claim_id,epoch)).rowcount==1
+        recorded = c.execute(
+            "UPDATE autotrade_positions SET shared_released_at=? WHERE id=? "
+            "AND status='CLOSED' AND shared_claim_id=? AND shared_epoch=? "
+            "AND COALESCE(shared_released_at,0)=0",
+            (released_at, pos_id, claim_id, epoch)).rowcount == 1
+    if recorded:
+        _log.info("Shared claim release committed position=%s released_ms=%s", pos_id, round(released_at * 1000))
+    return recorded
 
 
 def at_shared_instance_id() -> str:
