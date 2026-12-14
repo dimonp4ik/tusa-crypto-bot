@@ -4828,6 +4828,25 @@ def _publish_venue_candidates(
 def _persist_crypto_scan_audit(
         payload: dict, state_key: str = "crypto_scan_audit") -> None:
     """Persist why the latest scan did or did not produce a paper signal."""
+    if state_key == "crypto_scan_audit":
+        strategy = payload.get("strategy") or {}
+        log.info("Crypto X-Perp scan funnel %s", json.dumps({
+            "entry_bar": payload.get("entry_bar"),
+            "early": payload.get("early"),
+            "result": payload.get("result"),
+            "pause_observation_result": payload.get("pause_observation_result"),
+            "fetched": payload.get("fetched"),
+            "targets": payload.get("targets"),
+            "evaluated": strategy.get("symbols_evaluated"),
+            "family_signals": strategy.get("family_signals"),
+            "raw_setups": payload.get("raw_setups"),
+            "strategy_results": strategy.get("results", {}),
+            "strategy_rejects": strategy.get("rejected", {}),
+            "portfolio_rejects": payload.get("portfolio_rejects", {}),
+            "publish_candidates": payload.get("publish_candidates"),
+            "publication_rejects": payload.get("publish_rejects", {}),
+            "published": payload.get("published"),
+        }, separators=(",", ":")))
     try:
         set_bot_state(state_key, json.dumps(payload, ensure_ascii=False))
     except Exception as exc:

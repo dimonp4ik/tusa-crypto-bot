@@ -59,6 +59,23 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIn('"already_open": 1', body)
         self.assertIn('"hour_cap": 2', body)
 
+    def test_scan_funnel_is_reported_once_and_excludes_other_payload_fields(self):
+        audit = {
+            "entry_bar": 1800, "result": "no_candidate_passed", "fetched": 12,
+            "strategy": {"family_signals": 4, "rejected": {"model_quality_below_threshold": 4}},
+            "published": 0, "other_payload": "must stay outside the log",
+        }
+        with patch.object(main, "set_bot_state") as save, self.assertLogs(main.log, level="INFO") as logs:
+            main._persist_crypto_scan_audit(audit)
+            main._persist_crypto_scan_audit(audit, "crypto_decision_audit")
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        details = main.json.loads(message.removeprefix("Crypto X-Perp scan funnel "))
+        self.assertEqual(details["family_signals"], 4)
+        self.assertEqual(details["strategy_rejects"], {"model_quality_below_threshold": 4})
+        self.assertNotIn("other_payload", details)
+
     def test_scan_pause_explains_next_utc_day_without_promising_a_trade(self):
         current = datetime(2026, 11, 21, 21, tzinfo=timezone.utc).timestamp()
         audit = main.json.dumps(dict(ts=current, result="daily_loss_pause", loss_pause_streak=3))
