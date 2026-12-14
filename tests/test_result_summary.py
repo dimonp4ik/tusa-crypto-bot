@@ -163,6 +163,32 @@ def test_range_reversion_short_has_its_own_paper_result(tmp_path, monkeypatch):
     assert "Откат по тренду LONG · LIVE/PAPER · закрыто 0" in report
 
 
+def test_breakout_long_report_separates_historical_order_eligibility(tmp_path, monkeypatch):
+    import main
+
+    path = str(tmp_path / "signals.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "LIVE_HIST_EPOCH_TS", 0)
+    monkeypatch.setattr(main, "DEPLOYMENT_MODE", "live")
+    monkeypatch.setattr(main, "AUTOTRADE_ENABLED", True)
+    db.init_db()
+    now = time.time()
+    _insert(path, "SL_HIT", -1, now - 120)
+    _insert(path, "TP2_HIT", 2, now - 120)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET autotrade_eligible=0 WHERE id=2")
+        connection.executemany(
+            "INSERT INTO setup_log (ts,symbol,direction,source,signal_id,decision_context_json) "
+            "VALUES (?, 'TESTUSDT', 'LONG', 'venue_shadow_profit_first_2r', ?, ?)",
+            [(now - 100, signal_id, db.context_json({"family": "breakout"})) for signal_id in (1, 2, 2)],
+        )
+
+    report = main._crypto_filter_results()
+    assert "Пробой LONG · все сигналы · закрыто 2 · стопы 1" in report
+    assert "Пробой LONG · был допуск к ордеру · закрыто 1 · стопы 1" in report
+    assert "Пробой LONG · только PAPER · закрыто 1 · стопы 0" in report
+
+
 def test_short_breakout_phase_comparison_deduplicates_and_excludes_conflicting_context(tmp_path, monkeypatch):
     path = str(tmp_path / "signals.db")
     monkeypatch.setattr(db, "DB_PATH", path)

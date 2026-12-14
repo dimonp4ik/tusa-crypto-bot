@@ -1480,6 +1480,7 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         rows = c.execute(
             f"""
             SELECT s.id, s.status, s.realized_r, s.entry_price, s.sl, s.direction,
+                   s.autotrade_eligible,
                    q.decision_context_json
             FROM signals s
             JOIN setup_log q ON q.signal_id = s.id
@@ -1494,6 +1495,7 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
         *strategy_families, "unknown",
         *(f"{family}_{side}" for family in strategy_families for side in ("long", "short")),
         "btc_pullback_kept", "btc_pullback_skipped", "btc_pullback_unknown",
+        "breakout_long_eligible", "breakout_long_paper",
         "breakout_short_btc_rebound", "breakout_short_other_regime", "breakout_short_unknown_regime",
         "breakout_short_btc_strong_rebound", "breakout_short_btc_small_rebound", "breakout_short_unknown_rebound_size",
     )}
@@ -1539,6 +1541,9 @@ def get_profit_first_family_results(since_ts: float, *, now: float) -> dict:
             families[f'{key}_{signal["direction"].lower()}'].append(trade)
         if key == "trend_pullback" and signal["direction"] == "LONG":
             families[btc_keys.get(frozenset(btc_flags), "btc_pullback_unknown")].append(trade)
+        if key == "breakout" and signal["direction"] == "LONG":
+            group = "breakout_long_eligible" if signal["autotrade_eligible"] == 1 else "breakout_long_paper"
+            families[group].append(trade)
         if key == "breakout" and signal["direction"] == "SHORT":
             group = breakout_keys.get(frozenset(breakout_flags), "breakout_short_unknown_regime")
             families[group].append(trade)

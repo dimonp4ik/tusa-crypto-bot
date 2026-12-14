@@ -178,7 +178,7 @@ def _crypto_filter_results() -> str:
     live = DEPLOYMENT_MODE == "live" and AUTOTRADE_ENABLED
     labels = {"breakout": "Пробой", "trend_pullback": "Откат по тренду",
               "range_reversion": "Возврат в диапазон"}
-    lines = ["Фильтры за 30 дней · текущий режим и модель после затрат"]
+    lines = ["Фильтры за 30 дней · модель сигналов после затрат · режимы указаны на сегодня"]
     for family, label in labels.items():
         enabled = live and (family != "range_reversion" or CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED)
         mode = "LIVE" if enabled else "PAPER"
@@ -186,7 +186,14 @@ def _crypto_filter_results() -> str:
         for side in ("LONG", "SHORT"):
             trades = groups[f"{family}_{side.lower()}"]
             side_mode = "LIVE/PAPER" if enabled and family == "trend_pullback" and side == "LONG" else mode
-            lines.append(format_filter_result(f"{label} {side}", side_mode, trades))
+            if family == "breakout" and side == "LONG" and trades:
+                lines.append(format_filter_result("Пробой LONG", "все сигналы", trades))
+                for cohort, caption in (("eligible", "был допуск к ордеру"), ("paper", "только PAPER")):
+                    cohort_trades = groups[f"breakout_long_{cohort}"]
+                    if cohort_trades:
+                        lines.append(format_filter_result("↳ Пробой LONG", caption, cohort_trades))
+            else:
+                lines.append(format_filter_result(f"{label} {side}", side_mode, trades))
             assigned += len(trades)
         if assigned < len(groups[family]):
             lines.append(f"{label} · направление не определено у {len(groups[family]) - assigned} закрытий")
