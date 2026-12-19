@@ -1142,8 +1142,10 @@ def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> float | None:
     entry = pos.get("entry_order_avg_px") or pos.get("entry_px") or sig["entry_price"]
     target = okx.round_to_tick(float(entry), tick)
     old = float(pos.get("sl_px") or 0)
-    if old and (old >= target if pos["direction"] == "LONG" else old <= target):
+    if not math.isfinite(target) or target <= 0 or pos["direction"] not in ("LONG", "SHORT"):
         return
+    if math.isfinite(old) and old > 0:
+        target = max(old, target) if pos["direction"] == "LONG" else min(old, target)
     started = time.monotonic()
     try:
         observed = float(sig.get("tp1_hit_at") or 0)
@@ -1164,7 +1166,8 @@ def _move_stop_to_breakeven(pos: dict, sig: dict, creds: dict) -> float | None:
         record("lookup_failed")
         return
     if live >= target if pos["direction"] == "LONG" else live <= target:
-        at_update_position_sl(pos["id"], live)
+        if live != old:
+            at_update_position_sl(pos["id"], live)
         record("confirmed")
         return live
     ok, error = okx.amend_protection_sl(

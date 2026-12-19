@@ -34,4 +34,21 @@ def test_breakeven_uses_verified_order_average_and_never_relaxes_protection(dire
         at._move_stop_to_breakeven(position, signal, {})
         tighter = 100.5 if direction == "LONG" else 99.5
         at._move_stop_to_breakeven(dict(position, sl_px=tighter), signal, {})
-    amend.assert_called_once_with({}, "TEST-X", "algo", fill)
+    assert [request.args[-1] for request in amend.call_args_list] == [fill, tighter]
+
+
+@pytest.mark.parametrize("side,original,better", [("LONG", 99., 100.3), ("SHORT", 101., 99.7)])
+def test_cached_entry_does_not_hide_a_stale_exchange_trigger(side, original, better):
+    position = dict(id=7, direction=side, inst_id="TEST-X", sl_algo_id="algo", entry_px=100., sl_px=100.)
+    signal = dict(entry_price=100.)
+    with (patch.object(at.okx, "get_xperp_spec", return_value={"tickSz": .01}),
+          patch.object(at.okx, "get_live_protection_sl", side_effect=[(False, "timeout"), (True, original), (True, better)]),
+          patch.object(at.okx, "amend_protection_sl", return_value=(True, {})) as amend,
+          patch.object(at, "at_update_position_sl") as write):
+        at._move_stop_to_breakeven(position, signal, {})
+        amend.assert_not_called()
+        at._move_stop_to_breakeven(position, signal, {})
+        write.assert_not_called()
+        assert at._move_stop_to_breakeven(position, signal, {}) == better
+    amend.assert_called_once_with({}, "TEST-X", "algo", 100.)
+    write.assert_called_once_with(7, better)
