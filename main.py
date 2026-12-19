@@ -48,6 +48,7 @@ from src.binance_client import (
 from src.filter_variants import VARIANTS
 from src.crypto_venue_router import ROBUST_SYMBOLS, prequalified_2r_shadow_setups
 from src.crypto_wick_shadow import countertrend_wick_evidence
+from src.crypto_breadth import breadth_evidence
 from src.crypto_relative_slot_shadow import signed_relative_hour
 from src.decision_context import long_pullback_against_btc
 from src.breakout_target_observation import breakout_target_observation
@@ -5074,6 +5075,7 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
             for row in rows:
                 row.update(reference_samples.get(symbol, {}))
                 row.update(countertrend_wick_evidence(candles, btc, row["direction"]))
+                row.update(breadth_evidence(fetched, symbol, row["direction"], entry_time))
                 target_observation = breakout_target_observation(candles, row)
                 row.update(target_observation)
                 # The 5m supplement already carries its own bar timestamp.
@@ -5099,6 +5101,12 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                              target_observation.get('target_structure_distance_r'), row['entry'], row['sl'],
                              row['target_r'], row['runner_target_r'])
                 analysis["_setup_log_id"] = setup_id
+                if "hour_opposed" in row:
+                    log.info("Crypto breadth audit setup=%s symbol=%s bar=%s direction=%s opposed=%s "
+                             "peers_against=%s peers=%s signed_asset=%.6f signed_btc=%.6f",
+                             setup_id, symbol, entry_time, row["direction"], row["hour_opposed"],
+                             row["hour_peer_against"], row["hour_peer_count"],
+                             row["hour_asset_signed"], row["hour_btc_signed"])
                 if _venue_signal_on_cooldown(symbol, analysis["direction"]):
                     portfolio_rejects["cooldown"] += 1
                     mark_setup_blocked(setup_id, "cooldown")
