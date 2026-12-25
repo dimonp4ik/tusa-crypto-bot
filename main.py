@@ -48,7 +48,7 @@ from src.binance_client import (
 from src.filter_variants import VARIANTS
 from src.crypto_venue_router import ROBUST_SYMBOLS, prequalified_2r_shadow_setups
 from src.crypto_wick_shadow import countertrend_wick_evidence
-from src.crypto_breadth import breadth_evidence
+from src.crypto_breadth import breadth_evidence, relative_four_hour
 from src.crypto_relative_slot_shadow import signed_relative_hour
 from src.decision_context import long_pullback_against_btc
 from src.breakout_target_observation import breakout_target_observation
@@ -5087,6 +5087,7 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                 row.update(reference_samples.get(symbol, {}))
                 row.update(countertrend_wick_evidence(candles, btc, row["direction"]))
                 row.update(breadth_evidence(fetched, symbol, row["direction"], entry_time))
+                row.update(relative_four_hour(candles, btc, row["direction"], entry_time))
                 target_observation = breakout_target_observation(candles, row)
                 row.update(target_observation)
                 # The 5m supplement already carries its own bar timestamp.
