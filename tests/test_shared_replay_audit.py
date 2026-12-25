@@ -21,3 +21,14 @@ class SharedReplayTest(unittest.TestCase):
     def test_attribution(self):
         with self.assertRaises(ValueError):
             audit(dict(self.run_data, contribution=dict(crypto=1, stocks=-1)))
+
+    def test_quarter_hour_marks_and_drawdown(self):
+        first, second = self.run_data["ledger"]
+        data = dict(self.run_data, ledger=[dict(first, end=900001), dict(second, open=900001, end=900002)],
+                    trace=[[1, 130], [900000, 128], [900002, 130]], dd=200/130)
+        audit(data)
+        for changes in (dict(trace=[[1, 130], [900002, 130]], dd=0),
+                        dict(dd=0), dict(trace=[[900000, 128], [1, 130]]),
+                        dict(trace=[[900000, 128], [900002, 129]])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                audit(dict(data, **changes))

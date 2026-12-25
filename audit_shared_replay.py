@@ -5,6 +5,30 @@ from math import isclose, isfinite
 from pathlib import Path
 
 
+def audit_marks(run, initial):
+    """Check all UTC quarter hours during positions and recompute sampled drawdown."""
+    peak = initial
+    worst = 0.
+    previous = -1
+    seen = set()
+    for timestamp, equity in run["trace"]:
+        if not isfinite(timestamp) or timestamp < previous or not isfinite(equity):
+            raise ValueError("Invalid mark")
+        previous = timestamp
+        seen.add(timestamp)
+        peak = max(peak, equity)
+        worst = max(worst, 100 * (1 - equity / peak))
+    for position in run["ledger"]:
+        first = (int(position["open"] // 900000) + 1) * 900000
+        for t in range(first, int(position["end"]) + 1, 900000):
+            if t < position["end"] and t not in seen:
+                raise ValueError("Missing quarter-hour mark")
+    if not seen or not isclose(worst, run["dd"], abs_tol=1e-8):
+        raise ValueError("Drawdown mismatch")
+    if not isclose(run["trace"][-1][1], initial * (1 + run["pct"] / 100), abs_tol=1e-8):
+        raise ValueError("Final equity mismatch")
+
+
 def audit(run, initial=130., caps=None):
     caps = caps or {"crypto": 4, "stocks": 1}
     held = {}
@@ -35,6 +59,8 @@ def audit(run, initial=130., caps=None):
     for b in caps:
         if not isclose(result[b], run["contribution"][b], abs_tol=1e-8):
             raise ValueError("Contribution mismatch")
+    if "trace" in run:
+        audit_marks(run, initial)
     return dict(peak=peak, counts=dict(counts), wins=dict(wins), contribution=result)
 
 
@@ -43,4 +69,4 @@ if __name__ == "__main__":
     for arg in sys.argv[1:]:
         for rule, runs in json.loads(Path(arg).read_bytes()).items():
             for i, run in enumerate(runs):
-                print(rule, i, json.dumps(audit(run)))
+                print(rule, i, json.dumps(audit(run, caps=run.get("caps"))))
