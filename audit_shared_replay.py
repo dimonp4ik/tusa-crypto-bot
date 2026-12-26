@@ -29,6 +29,22 @@ def audit_marks(run, initial):
         raise ValueError("Final equity mismatch")
 
 
+def audit_single_exit(position, *, fee_rate, leverage):
+    """Reprice one full exit. Units include the direction and contract multiplier."""
+    entry, exit_price, units = (position[k] for k in ("entry", "exit_price", "units"))
+    if not all(isfinite(x) and x > 0 for x in (entry, exit_price, leverage, abs(units))):
+        raise ValueError("Invalid execution")
+    if not isfinite(fee_rate) or not 0 <= fee_rate < 1:
+        raise ValueError("Invalid fee rate")
+    notional = abs(units) * entry
+    if notional > leverage * position["margin"] + 1e-8:
+        raise ValueError("Entry exceeds margin")
+    fee = notional * fee_rate
+    net = units * (exit_price - entry) - fee - abs(units) * exit_price * fee_rate
+    if not isclose(fee, position["fee"], abs_tol=1e-9) or not isclose(net, position["net"], abs_tol=1e-9):
+        raise ValueError("Execution PnL mismatch")
+
+
 def audit(run, initial=130., caps=None):
     caps = caps or {"crypto": 4, "stocks": 1}
     held = {}
@@ -44,6 +60,8 @@ def audit(run, initial=130., caps=None):
             raise ValueError("Non-finite ledger field")
         if start < last or end <= start or p["margin"] <= 0 or p["fee"] < 0:
             raise ValueError("Invalid clock, margin or fee")
+        if "single_exit" in run:
+            audit_single_exit(p, **run["single_exit"])
         last = start
         held = {s: q for s, q in held.items() if q["end"] > start}
         if symbol in held or bot not in caps or sum(q["bot"] == bot for q in held.values()) >= caps[bot]:
