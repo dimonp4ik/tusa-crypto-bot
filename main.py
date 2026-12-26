@@ -5022,6 +5022,7 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
         log.info("Venue scan: %d blocked symbol(s) skipped", len(blocked))
     candidates = []
     raw_setups = 0
+    breakout_observations = []
     strategy_audit = {
         "weak_long_impulse_candidates": 0,
         "symbols_evaluated": 0, "family_signals": 0,
@@ -5090,6 +5091,8 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
                     int(strategy_audit["rejected"].get(reason, 0)) + int(count))
             raw_setups += len(rows)
             for row in rows:
+                if row.get("family") == "breakout":
+                    breakout_observations.append((symbol, row))
                 row.update(reference_samples.get(symbol, {}))
                 row.update(countertrend_wick_evidence(candles, btc, row["direction"]))
                 row.update(breadth_evidence(fetched, symbol, row["direction"], entry_time))
@@ -5162,6 +5165,16 @@ def _run_venue_strategy_scan(*, early: bool = False, observation_only: bool = Fa
         published = _publish_venue_candidates(
             candidates, open_direction_counts, publish_rejects, instruments=instruments)
     _record_candidate_decision_books(candidates)
+    try:
+        from src.breakout_reclaim import observer
+        for sym, origin, side, level, risk, close, evidence in observer.observe(
+                fetched, entry_bar, breakout_observations):
+            log.info("Breakout reclaim observation symbol=%s bar=%s origin=%s direction=%s "
+                     "level=%s risk_distance=%s closed_price=%s signed_btc=%s signed_asset=%s",
+                     sym, entry_bar, origin, side, level, risk, close,
+                     evidence["four_hour_btc_signed"], evidence["four_hour_asset_signed"])
+    except Exception as exc:
+        log.warning("Breakout reclaim observation unavailable (%s)", type(exc).__name__)
     now = time.time()
     symbol_lengths = [len(row.get("close") or []) for key, row in fetched.items()
                       if key != "BTCUSDT"]
