@@ -24,6 +24,19 @@ def test_uses_repeated_confirmed_level_and_persists_evidence(inputs):
     assert json.loads(context_json(evidence))['decision_evidence'] == evidence
 
 
+def test_short_observes_prior_support_only_with_valid_geometry(inputs):
+    candles, setup = inputs
+    setup.update(direction='SHORT', sl=102.)
+    candles['low'] = [100.] * 96
+    candles['low'][7], candles['low'][14] = 99.2, 99.1
+    evidence = breakout_target_observation(candles, setup)
+    assert evidence['target_structure_profile'] == 'prior_support_pair_v1'
+    assert evidence['target_structure_level'] == pytest.approx(99.2)
+    assert evidence['target_structure_distance_r'] == pytest.approx(.4)
+    setup['sl'] = 99.
+    assert breakout_target_observation(candles, setup) == {}
+
+
 def test_recent_or_overlapping_touch_does_not_count(inputs):
     candles,setup = inputs
     candles['high'][10],candles['high'][13] = 100.8,100.9

@@ -33,6 +33,28 @@ SAMPLE = {
 
 
 class ProfitFirstMaterialShadowRouterTests(unittest.TestCase):
+    def test_long_breakout_carries_bar_time_to_target_observer(self):
+        from src.breakout_target_observation import breakout_target_observation
+        at = SAMPLE["entry_time"]
+        n = router.REQUIRED_SYMBOL_HISTORY_BARS
+        candles = dict(time=[at - i*900 for i in range(n, 0, -1)],
+                       high=[100.] * n, close=[100.] * n, volume=[1.] * n,
+                       confirmed=["1"] * n)
+        candles["high"][-80] = candles["high"][-70] = 101.
+        signal = dict(SAMPLE["signal"], family="breakout", direction="LONG",
+                      atr=.75, abs_z=3., z=3.)
+        with patch.object(router, "family_signals", return_value=[signal]), \
+             patch.object(router, "btc_context", return_value=SAMPLE["context"]), \
+             patch.object(router, "model_probability", return_value=.8):
+            setup, = router.shadow_setups(
+                candles, {"close": [1.] * router.REQUIRED_BTC_HISTORY_BARS},
+                entry_time=at, market_price=100., symbol=SAMPLE["symbol"])
+        self.assertEqual(setup["entry_time"], at)
+        evidence = breakout_target_observation(candles, setup)
+        self.assertEqual(evidence["target_structure_level"], 101.)
+        candles["confirmed"][-1] = "0"
+        self.assertEqual(breakout_target_observation(candles, setup), {})
+
     def test_portable_score_matches_frozen_research_row(self):
         probability = router.model_probability(
             symbol=SAMPLE["symbol"], signal=SAMPLE["signal"],

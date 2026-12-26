@@ -792,6 +792,7 @@ class ShadowDeploymentTests(unittest.TestCase):
                     analysis["_signal_id"] = 81
                     return True
 
+                persisted = dict(id=81, entry_price=100, sl=98, tp1=101, tp2=104, strategy_expire_at=45000)
                 with patch.object(main, "CRYPTO_RANGE_REVERSION_AUTOTRADE_ENABLED", override), \
                      patch.object(main.time, "time", return_value=1810), \
                      patch.object(main, "get_recent_signals", return_value=[]), \
@@ -801,7 +802,7 @@ class ShadowDeploymentTests(unittest.TestCase):
                      patch.object(main, "mark_setup_sent") as sent, \
                      patch.object(main, "_cache_signal"), \
                      patch.object(main, "link_setup_to_signal") as link, \
-                     patch.object(main, "get_signal_by_id", return_value={"id": 81}), \
+                     patch.object(main, "get_signal_by_id", return_value=persisted), \
                      patch.object(main.autotrader, "open_positions_for_signal") as open_positions, \
                      self.assertLogs(main.log, level="INFO") as observed:
                     count = main._publish_venue_candidates(
@@ -815,10 +816,14 @@ class ShadowDeploymentTests(unittest.TestCase):
                 book.assert_called_once()
                 sent.assert_called_once_with(7)
                 link.assert_called_once_with(7, 81)
+                brackets = [m for m in observed.output if "Venue signal bracket" in m]
                 if paper:
+                    self.assertFalse(brackets)
                     open_positions.assert_not_called()
                 else:
-                    open_positions.assert_called_once_with({"id": 81})
+                    self.assertEqual(len(brackets), 1)
+                    self.assertIn("entry=100 stop=98 tp1=101 tp2=104 expires=45000", brackets[0])
+                    open_positions.assert_called_once_with(persisted)
 
     def test_range_reversion_telegram_message_explains_paper_entry(self):
         analysis = {"decision": "LONG", "direction": "LONG", "symbol": "BTCUSDT",

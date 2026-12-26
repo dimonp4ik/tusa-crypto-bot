@@ -4835,6 +4835,12 @@ def _publish_venue_candidates(
                 if signal is None:
                     log.error("Live signal %s disappeared before autotrade", signal_id)
                 else:
+                    # The saved signal is observable even when the account guard skips entry.
+                    log.info("Venue signal bracket signal=%s symbol=%s bar=%s direction=%s "
+                             "entry=%s stop=%s tp1=%s tp2=%s expires=%s",
+                             signal_id, analysis["symbol"], entry_bar, direction,
+                             signal.get("entry_price"), signal.get("sl"), signal.get("tp1"),
+                             signal.get("tp2"), signal.get("strategy_expire_at"))
                     if "_relative_hour_shadow" in analysis:
                         signal = dict(signal, _relative_hour_shadow=analysis["_relative_hour_shadow"])
                     autotrader.open_positions_for_signal(signal)
